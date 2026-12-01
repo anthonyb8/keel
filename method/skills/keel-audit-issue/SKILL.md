@@ -1,6 +1,6 @@
 ---
-name: audit-issue
-description: Audit a Linear issue against the codebase before any code is written - map what it touches, challenge its approach, and raise its open decisions as questions with options and a recommendation. Use when asked to audit, scope, refine or check an issue like ABC-123, or as the first step of /pickup.
+name: keel-audit-issue
+description: Audit a Linear issue against the codebase before any code is written - map what it touches, challenge its approach, and raise its open decisions as questions with options and a recommendation. Use when asked to audit, scope, refine or check an issue like ABC-123, or as the first step of /keel-pickup.
 argument-hint: "ABC-123"
 ---
 
@@ -106,4 +106,4 @@ Keep each answerable in a word. Aim for three to seven; more usually means the i
 
 Ask whether to post the open decisions, and the answers once given, as a comment on the issue.
 Post with `keel linear comment <ID> --body <file>` only on an explicit yes: a comment is visible to the whole team.
-Once the decisions are answered, the issue is ready for `/implement`.
+Once the decisions are answered, the issue is ready for `/keel-implement`.

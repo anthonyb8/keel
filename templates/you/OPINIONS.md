@@ -13,7 +13,7 @@ _When a library earns its place over code you would maintain yourself._
 
 ## Writing code
 
-_What code should be written at all, and what is never cut. /implement and /audit-code read this section as their standard._
+_What code should be written at all, and what is never cut. /keel-implement and /keel-audit-code read this section as their standard._
 
 ## Scripts and agents
 

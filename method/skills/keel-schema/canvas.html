@@ -3,7 +3,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <!--
-  Schema canvas: the /schema skill's template. fill.py writes the slice's JSON into #schema-data and its
+  Schema canvas: the /keel-schema skill's template. fill.py writes the slice's JSON into #schema-data and its
   title into <title>; nothing else here changes from run to run.
 -->
 <style>
@@ -278,7 +278,7 @@ button { font: inherit; color: inherit; }
   let data;
   try { data = JSON.parse($("schema-data").textContent); } catch { data = null; }
   if (!data || !Array.isArray(data.tables) || !data.tables.length) {
-    canvas.innerHTML = '<div class="empty"><h2>No schema in this page</h2><p>This canvas has no tables to draw. Ask Claude to fill it with a slice of your schema using /schema.</p></div>';
+    canvas.innerHTML = '<div class="empty"><h2>No schema in this page</h2><p>This canvas has no tables to draw. Ask Claude to fill it with a slice of your schema using /keel-schema.</p></div>';
     canvas.style.display = "flex";
     document.querySelector(".tools").hidden = true;
     return;

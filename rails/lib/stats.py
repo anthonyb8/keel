@@ -8,7 +8,7 @@ into its output, only counts, run goals and step titles.
 A skill is counted from the playbook step that runs it, the `/name` its text
 runs "with", "through" or "run"; a step running none counts as
 `<playbook> step <n>`, the time before step 1 as the router, and each
-keel-verifier spawn as /verify. Tool calls, time and tokens are given to the
+keel-verifier spawn as /keel-verify. Tool calls, time and tokens are given to the
 step a run had in `doing` when they happened, found from the `keel run start`
 and `keel run step <n> doing` calls in the transcript, a `done` or `skip`
 with `--next` entering the step after; a subagent counts
@@ -42,7 +42,7 @@ CACHE_VERSION = 8
 # A gap between two messages longer than this is idle, not work.
 IDLE_S = 1800
 # A step runs the skill its text runs "with", "through" or "run"; a step that
-# only mentions one, such as "shipping is `/ship`", runs none.
+# only mentions one, such as "shipping is `/keel-ship`", runs none.
 SKILL_RE = re.compile(r"\b(?:with|through|run)\s+`?/([a-z][a-z0-9-]*)(?![\w/.-])")
 # A slash command the user typed, as Claude Code records it.
 COMMAND_RE = re.compile(r"<command-name>/([a-z][a-z0-9:-]*)</command-name>")
@@ -320,9 +320,9 @@ def read_session(path: str, sid: str, starts: dict[str, list[dt.datetime]]) -> S
 
     def invoke(skill: str, how: str, t: dt.datetime) -> None:
         nonlocal inv, inv_day
-        # /verify is counted from the keel-verifiers it spawns; an agent loading
+        # /keel-verify is counted from the keel-verifiers it spawns; an agent loading
         # the skill the user just typed is that same run.
-        if skill == "verify" or (how == "agent" and inv and inv[0] == skill):
+        if skill == "keel-verify" or (how == "agent" and inv and inv[0] == skill):
             return
         inv = (skill, how, f"{playbook} {step}" if playbook else "")
         inv_day = run_day if playbook else t.date().isoformat()
@@ -574,9 +574,9 @@ def skill_of(playbook: str, step: int, steps: dict[str, dict[int, str]]) -> str:
     if step == 0:
         return "router"
     m = SKILL_RE.search(steps.get(playbook, {}).get(step, ""))
-    # /verify is counted from keel-verifier spawns alone, so a step that names
+    # /keel-verify is counted from keel-verifier spawns alone, so a step that names
     # it counts as the playbook's own step rather than as one more verify run.
-    return m.group(1) if m and m.group(1) != "verify" else f"{playbook} step {step}"
+    return m.group(1) if m and m.group(1) != "keel-verify" else f"{playbook} step {step}"
 
 
 class Text(TypedDict):
@@ -738,10 +738,10 @@ def skills(all_sessions: list[Session], steps: dict[str, dict[int, str]], instal
         for v in s["verifiers"]:
             if v["day"] < since:
                 continue
-            e = entry("verify")
-            where["verify"].add("keel-verifier")
+            e = entry("keel-verify")
+            where["keel-verify"].add("keel-verifier")
             e["runs"] += 1
-            ways["verify"]["verifier"] += 1
+            ways["keel-verify"]["verifier"] += 1
             e["agent_s"] += v["agent_s"]
             e["tokens"]["subagents"] += v["tokens"]
             e["turns"]["subagents"] += v["turns"]
@@ -756,7 +756,7 @@ def skills(all_sessions: list[Session], steps: dict[str, dict[int, str]], instal
         e["how"] = [w for w, _ in ways[name].most_common()]
         e["agent_s"] = round(e["agent_s"])
         e["wait_s"] = round(e["wait_s"])
-        if name == "verify":
+        if name == "keel-verify":
             e["verify_rounds"] = dict(sorted(rounds.items(), key=lambda kv: int(kv[0])))
     return sorted(by.values(), key=lambda e: (-e["runs"], e["name"]))
 

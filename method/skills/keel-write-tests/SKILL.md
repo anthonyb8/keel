@@ -1,6 +1,6 @@
 ---
-name: write-tests
-description: Write the tests a change needs - one per behaviour a user would miss, at the lowest layer that can prove it, each passing a four-question gate before it lands. Use whenever writing or changing tests, or as the test step of /pickup.
+name: keel-write-tests
+description: Write the tests a change needs - one per behaviour a user would miss, at the lowest layer that can prove it, each passing a four-question gate before it lands. Use whenever writing or changing tests, or as the test step of /keel-pickup.
 argument-hint: "[ABC-123 | path]"
 ---
 
@@ -11,8 +11,8 @@ Read the repository's testing policy first, wherever its `CLAUDE.md` points (suc
 
 ## 1. List what needs proving
 
-From the issue's acceptance checks, the `/audit-issue` write-up and the diff against the base (`keel base`, else the default branch), list each behaviour the change adds or alters.
-A browser journey through the acceptance checks belongs to `/e2e`; this skill covers every layer below it.
+From the issue's acceptance checks, the `/keel-audit-issue` write-up and the diff against the base (`keel base`, else the default branch), list each behaviour the change adds or alters.
+A browser journey through the acceptance checks belongs to `/keel-e2e`; this skill covers every layer below it.
 
 ## 2. Give each one an owner
 
@@ -30,7 +30,7 @@ Before adding a test, answer all four. If one has no answer, do not add it.
 4. **Does it need a seam no production code uses**, such as an export, flag, wrapper or `__forTesting` alias? Then test through the real boundary instead.
 
 A test that would break under a refactor that keeps behaviour is asserting implementation: write it at the owner boundary instead.
-Check each against the junk patterns in `~/.keel/claude/skills/audit-tests/SKILL.md` before it lands.
+Check each against the junk patterns in `~/.keel/claude/skills/keel-audit-tests/SKILL.md` before it lands.
 
 ## 4. Prove each one fails
 
@@ -48,4 +48,4 @@ A suite that needs the local stack runs once `keel stack up` has it up; if it ca
 ## 6. Report
 
 Each test added or changed with `path:line`, what it protects, how it was seen to fail, and anything not run.
-The tests are audited next, by `/audit-tests` in a fresh context. Do not commit.
+The tests are audited next, by `/keel-audit-tests` in a fresh context. Do not commit.

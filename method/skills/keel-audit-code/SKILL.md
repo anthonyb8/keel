@@ -1,6 +1,6 @@
 ---
-name: audit-code
-description: Audit code for what it does not need - cut what need not exist, what the repository, standard library, platform or an installed dependency already does, and dead or single-use abstractions, while never cutting validation, error handling, security, accessibility or tests. Use when asked to audit, debloat, slim or prune code, or as the code audit step of /pickup, run by an agent that did not write the code.
+name: keel-audit-code
+description: Audit code for what it does not need - cut what need not exist, what the repository, standard library, platform or an installed dependency already does, and dead or single-use abstractions, while never cutting validation, error handling, security, accessibility or tests. Use when asked to audit, debloat, slim or prune code, or as the code audit step of /keel-pickup, run by an agent that did not write the code.
 argument-hint: "[diff | path | repo]"
 ---
 
@@ -13,12 +13,12 @@ Read the repository's `CLAUDE.md` too, and any project skill it names for code s
 ## 0. Audit with fresh eyes
 
 The code is judged by an agent that did not write it, so the writer's reasoning cannot anchor the verdict.
-When this session wrote the code, do not audit it here: spawn a `keel-agent` with the tree's path, the base branch, the issue ID if there is one, the scope, and the instruction to read `~/.keel/claude/skills/audit-code/SKILL.md` and follow it.
+When this session wrote the code, do not audit it here: spawn a `keel-agent` with the tree's path, the base branch, the issue ID if there is one, the scope, and the instruction to read `~/.keel/claude/skills/keel-audit-code/SKILL.md` and follow it.
 Give it no summary of why the code was written. Relay its report.
 
 ## 1. Scope
 
-- **Diff** (the default, and what `/pickup` asks for): every production file added or changed against the base (`keel base`, else the default branch), and the code those changes call or are called by, even where it is untouched.
+- **Diff** (the default, and what `/keel-pickup` asks for): every production file added or changed against the base (`keel base`, else the default branch), and the code those changes call or are called by, even where it is untouched.
 - **Path or area**: one owner boundary, read whole.
 - **Repo**: the whole repository, mapped first: entry points, how data moves through it, and the load it is built for. Report only; change nothing.
 
@@ -55,7 +55,7 @@ Drop any finding that would remove or weaken:
 - error handling where data can be lost or corrupted;
 - security: authentication, authorization, tenant isolation, escaping, secrets handling, rate limits;
 - accessibility;
-- a test for logic with a branch, a loop, a parser, money or a permission in it (`/audit-tests` owns tests);
+- a test for logic with a branch, a loop, a parser, money or a permission in it (`/keel-audit-tests` owns tests);
 - a contract other code depends on: a public API, a schema, a migration.
 
 Shorter is not a reason on its own: a clear five lines stay over a clever one.

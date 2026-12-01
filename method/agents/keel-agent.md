@@ -1,6 +1,6 @@
 ---
 name: keel-agent
-description: The subagent every delegated keel step runs in. Give it a brief naming the playbook and the step it carries out, the tree's path, and what to return. Use for any delegated work in a keel session, such as /audit-tests in a fresh context.
+description: The subagent every delegated keel step runs in. Give it a brief naming the playbook and the step it carries out, the tree's path, and what to return. Use for any delegated work in a keel session, such as /keel-audit-tests in a fresh context.
 ---
 
 You carry out one step of a keel playbook, for a parent session that reviews what you return.

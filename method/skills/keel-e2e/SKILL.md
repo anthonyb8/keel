@@ -1,6 +1,6 @@
 ---
-name: e2e
-description: Turn an issue's acceptance checks into a committed end-to-end journey test, driven in a real browser against the tree's own stack, and see it pass and fail. Run only when the user invokes /e2e or /pickup runs it.
+name: keel-e2e
+description: Turn an issue's acceptance checks into a committed end-to-end journey test, driven in a real browser against the tree's own stack, and see it pass and fail. Run only when the user invokes /keel-e2e or /keel-pickup runs it.
 disable-model-invocation: true
 argument-hint: "[ABC-123]"
 ---
@@ -44,4 +44,4 @@ When the issue has an approved mockup, compare each screenshot with its frame, a
 ## 5. Report
 
 Each journey with its test file, the acceptance checks it covers, the run command, pass and fail evidence, and the screenshots' paths.
-Anything not driven, and why. Leave the test uncommitted; `/ship` commits it with the change.
+Anything not driven, and why. Leave the test uncommitted; `/keel-ship` commits it with the change.

@@ -1,5 +1,5 @@
 ---
-name: schema
+name: keel-schema
 description: Draw a slice of a database schema as a private claude.ai Artifact - tables as cards you drag, pan and zoom, joined by their foreign keys, with a proposed change marked - read from the structure only, never the rows. Use when asked to show, map, diagram or visualise some tables, a schema or how tables relate, or to picture a migration before writing it.
 argument-hint: "<tables, a schema, a feature area, or ABC-123>"
 ---
@@ -9,7 +9,7 @@ argument-hint: "<tables, a schema, a feature area, or ABC-123>"
 The output is one Artifact that shows the chosen tables the way a database's own visualiser does, which the user can rearrange.
 It reads the schema's structure, never its rows, writes nothing in the repository and changes no git state.
 
-The three files beside this one do the work, in this skill's directory (installed at `~/.keel/claude/skills/schema/`):
+The three files beside this one do the work, in this skill's directory (installed at `~/.keel/claude/skills/keel-schema/`):
 
 - `introspect.sql` reads a slice from Postgres's catalog as the JSON the canvas draws.
 - `canvas.html` is the page: cards, plain lines along the foreign keys, pan, zoom, drag, fold, tidy, and a key. What a foreign key points at, its cardinality and its delete rule are written on its own row.
@@ -21,7 +21,7 @@ Something the canvas cannot show is a change to the template, made in keel.
 ## 1. Pick the slice
 
 - The slice is the argument: table names, a schema, a feature area such as "billing", or an issue ID.
-- An issue's slice is the tables the issue and its `/audit-issue` write-up touch.
+- An issue's slice is the tables the issue and its `/keel-audit-issue` write-up touch.
 - A feature area becomes table names by searching the schema for its terms. Say which tables you took.
 - Tables one foreign key away come along as neighbours, drawn dashed and folded to their keys, so no line ends in the air. Do not add them to the slice yourself.
 - Keep it under about 25 tables. Ask to narrow a bigger slice rather than draw a wall of cards.
@@ -34,7 +34,7 @@ Take the first source that exists, and name it in `source`:
 
    ```sh
    psql "$DB_URL" -X -q -A -t -v schemas=public -v tables=invoices,customers \
-     -f ~/.keel/claude/skills/schema/introspect.sql > "$CLAUDE_JOB_DIR/tmp/schema.json"
+     -f ~/.keel/claude/skills/keel-schema/introspect.sql > "$CLAUDE_JOB_DIR/tmp/schema.json"
    ```
 
    `schemas` is the comma-separated schemas to look in, and `tables` the slice, by name or `schema.name`; leave `tables` empty for every table in those schemas.
@@ -86,7 +86,7 @@ Start with the Artifact tool's `action: "quickstart"`, `intent: "other"`, as eve
 No listed type draws a schema, so the page is this template, published as a plain page:
 
 ```sh
-python3 -I ~/.keel/claude/skills/schema/fill.py ~/.keel/claude/skills/schema/canvas.html \
+python3 -I ~/.keel/claude/skills/keel-schema/fill.py ~/.keel/claude/skills/keel-schema/canvas.html \
   "$CLAUDE_JOB_DIR/tmp/schema.json" "$CLAUDE_JOB_DIR/tmp/<slug>.html"
 ```
 

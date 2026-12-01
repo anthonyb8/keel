@@ -1,6 +1,6 @@
 ---
-name: merge
-description: Merge a pull request with the method the user names, squash or commit, once it is ready and GitHub allows it, asking whenever anything is unclear. Use whenever asked to merge a PR, such as "/merge squash" or "merge #123 with a merge commit", and never merge a PR any other way.
+name: keel-merge
+description: Merge a pull request with the method the user names, squash or commit, once it is ready and GitHub allows it, asking whenever anything is unclear. Use whenever asked to merge a PR, such as "/keel-merge squash" or "merge #123 with a merge commit", and never merge a PR any other way.
 argument-hint: "<squash|commit> [PR number]"
 ---
 
@@ -12,7 +12,7 @@ Whatever it cannot settle comes back to you, and from you to the user as a quest
 
 ## 1. Read the ask
 
-- **The method:** `squash` or `commit`, a merge commit. An ask without one, such as "/merge" or "merge #123", is a question: squash or merge commit? No method is ever inferred from the branch, the pack or history.
+- **The method:** `squash` or `commit`, a merge commit. An ask without one, such as "/keel-merge" or "merge #123", is a question: squash or merge commit? No method is ever inferred from the branch, the pack or history.
 - **The PR:** the number the ask names, else the open PR for the current branch. Two PRs are two asks.
 - When the ask assumes something about the PR, such as calling it a hotfix or naming its target, read it first with `gh pr view <n> --json title,baseRefName,headRefName` and ask if it differs.
 

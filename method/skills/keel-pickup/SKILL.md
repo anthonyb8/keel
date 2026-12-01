@@ -1,5 +1,5 @@
 ---
-name: pickup
+name: keel-pickup
 description: Pick up a Linear issue and carry it from audit to a change ready to ship, through keel's issue playbook, or a Linear project and build its issues in order on one branch, through the project playbook. Use when given an issue like ABC-123 or a project's name to work on, implement or fix, or when beginning a session on a branch whose name carries an issue ID.
 argument-hint: "ABC-123 | \"Project name\""
 ---

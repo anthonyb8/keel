@@ -253,7 +253,7 @@ td.divider { padding-top: 18px; font-size: 12px; font-weight: 600; color: var(--
     </div>
   </section>
 
-  <footer id="foot">Tool calls, time and tokens are given to the step a run had in doing when they happened. Agent time leaves out gaps over 30 minutes; waiting is the gap before each message you typed. A subagent counts toward the step its first message falls in, and each keel-verifier toward /verify. docs/stats.md says how every number is counted.</footer>
+  <footer id="foot">Tool calls, time and tokens are given to the step a run had in doing when they happened. Agent time leaves out gaps over 30 minutes; waiting is the gap before each message you typed. A subagent counts toward the step its first message falls in, and each keel-verifier toward /keel-verify. docs/stats.md says how every number is counted.</footer>
 </div>
 
 <script id="stats" type="application/json">
@@ -292,7 +292,7 @@ const turns = s => s.turns.session + s.turns.subagents;
 const fmtTurns = n => n >= 10 ? String(Math.round(n)) : n.toFixed(1);
 const cacheShare = s => pct(s.tokens_by_kind.cache_read, tok(s)) + " cache reads";
 const invokedText = s => [s.invoked.typed ? "you typed it " + s.invoked.typed + "×" : "", s.invoked.agent ? "the agent called it " + s.invoked.agent + "×" : ""].filter(Boolean).join(", ");
-const where = s => !s.runs ? "not run in range" : s.name === "router" ? "before step 1 of every run" : s.name === "verify" ? "each keel-verifier spawned"
+const where = s => !s.runs ? "not run in range" : s.name === "router" ? "before step 1 of every run" : s.name === "keel-verify" ? "each keel-verifier spawned"
   : [s.where.join(", "), invokedText(s)].filter(Boolean).join("; ");
 const modelName = m => m.replace(/^claude-/, "").replace(/-(\d+)-(\d+)$/, " $1.$2");
 const sum = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
@@ -331,7 +331,7 @@ const models = {};
 for (const s of skills) for (const [m, n] of Object.entries(s.models)) models[m] = (models[m] || 0) + n;
 const v = S.verifier;
 const skillRuns = sum(skills.filter(s => s.name !== "router"), s => s.runs);
-const verify = skills.find(s => s.name === "verify");
+const verify = skills.find(s => s.name === "keel-verify");
 const tiles = [
   ["Runs", String(runsTotal), S.playbooks.length ? S.playbooks.map(p => p.runs + " " + p.name).join(", ") : "no runs in range"],
   ["Agent time", fmtMin(agent), "working, idle gaps over 30 min left out"],
@@ -339,7 +339,7 @@ const tiles = [
   ["Tokens", fmtTok(tokens), Object.keys(models).length ? Object.entries(models).sort((a, b) => b[1] - a[1]).map(([m, n]) => modelName(m) + " " + pct(n, tokens)).join(", ") : "none"],
   ["Verifier first pass", v.verified_runs ? pct(v.first_pass, v.verified_runs) : "-", v.first_pass + " of " + v.verified_runs + " verified runs passed round one"
     + (Object.keys(v.fail_categories).length ? "; fails: " + Object.entries(v.fail_categories).map(([c, n]) => c + " " + n).join(", ") : "")],
-  ["Skill runs", String(skillRuns), verify ? verify.runs + " of them /verify" : "the router not counted"],
+  ["Skill runs", String(skillRuns), verify ? verify.runs + " of them /keel-verify" : "the router not counted"],
 ];
 document.getElementById("tiles").append(...tiles.map(([k, val, s]) => el("div", {class: "tile"}, el("div", {class: "k"}, k), el("div", {class: "v mono"}, val), el("div", {class: "s"}, s))));
 
@@ -371,7 +371,7 @@ const longest = ranked.slice().sort((a, b) => b.agent_s / b.runs - a.agent_s / a
 if (longest) hot.push(["long", longest.name + " takes longest: " + fmtMin(longest.agent_s / longest.runs) + " of agent time per run", "Across its " + longest.runs + " runs. Open it on Skills to see who did the work."]);
 const waits = ranked.slice().sort((a, b) => b.wait_s / b.runs - a.wait_s / a.runs)[0];
 if (waits && waits.wait_s) hot.push(["long", waits.name + " waits on you most: " + fmtMin(waits.wait_s / waits.runs) + " per run", "Your time at a (stop) step, kept apart from the agent's so it never hides a slow skill."]);
-if (v.verified_runs && v.first_pass / v.verified_runs < FIRST_PASS_BAR) hot.push(["rerun", pct(v.verified_runs - v.first_pass, v.verified_runs) + " of verified changes fail the verifier at least once", (v.verified_runs - v.first_pass) + " of " + v.verified_runs + " runs. The fix belongs in the skills that write the code, not in /verify."]);
+if (v.verified_runs && v.first_pass / v.verified_runs < FIRST_PASS_BAR) hot.push(["rerun", pct(v.verified_runs - v.first_pass, v.verified_runs) + " of verified changes fail the verifier at least once", (v.verified_runs - v.first_pass) + " of " + v.verified_runs + " runs. The fix belongs in the skills that write the code, not in /keel-verify."]);
 for (const s of skills.filter(s => s.reruns > 0).sort((a, b) => b.reruns - a.reruns).slice(0, 2)) hot.push(["rerun", s.name + " was redone " + s.reruns + (s.reruns === 1 ? " time" : " times"), "A run went back to its step after starting another."]);
 const modelList = Object.keys(models);
 if (modelList.length === 1) hot.push(["model", "Every skill ran on " + modelName(modelList[0]) + " alone", "Skills whose work is mostly subagents are the first to try another model on: " + (skills.filter(s => tok(s) && s.tokens.subagents / tok(s) > SUBAGENT_SHARE).map(s => s.name + " (" + pct(s.tokens.subagents, tok(s)) + ")").join(", ") || "none yet") + "."]);
@@ -396,7 +396,7 @@ for (const p of S.playbooks) pt.append(el("tr", {}, el("td", {class: "mono"}, p.
 const QS = [
   ["often", "Runs most", "Where a small saving repeats most", "Sorted by how often each skill runs. A skill near the top is where shaving a little off each run adds up, and the first place to try a smaller model.", s => s.runs],
   ["long", "Takes longest", "Agent time per run", "Sorted by agent time. Waiting on you is shown beside it but does not count: that is your time at a (stop) step, not the skill's.", (s, d) => s.agent_s / d(s)],
-  ["rerun", "Gets rerun", "Quality: work done twice", "Sorted by how often a skill's work had to be redone: steps entered again in the same run, and verifier rounds for /verify.", s => s.name === "verify" ? verifyReruns(s) : s.reruns / Math.max(s.runs, 1)],
+  ["rerun", "Gets rerun", "Quality: work done twice", "Sorted by how often a skill's work had to be redone: steps entered again in the same run, and verifier rounds for /keel-verify.", s => s.name === "keel-verify" ? verifyReruns(s) : s.reruns / Math.max(s.runs, 1)],
   ["tokens", "Uses most tokens", "Session and subagent tokens", "Sorted by tokens, split into the session's and its subagents'. A large subagent share is work another model could take on.", (s, d) => tok(s) / d(s)],
 ];
 function verifyReruns(s) {
@@ -410,7 +410,7 @@ for (const b of document.querySelectorAll(".seg button[data-mode]")) b.addEventL
 for (const b of document.querySelectorAll(".seg button[data-all]")) b.addEventListener("click", () => { state.all = b.dataset.all === "1"; renderSkills(); });
 
 function rerunText(s) {
-  if (s.name === "verify") { const r = verifyReruns(s); return r ? pct(r, 1) + " took 2+ rounds" : "none"; }
+  if (s.name === "keel-verify") { const r = verifyReruns(s); return r ? pct(r, 1) + " took 2+ rounds" : "none"; }
   return s.reruns ? s.reruns + " of " + s.runs + " runs" : "none";
 }
 function meter(parts, max, label, text) {
@@ -461,7 +461,7 @@ function renderDetail(s) {
   const kids = [
     el("div", {}, el("p", {class: "sub"}, where(s)), el("h2", {class: "mono", style: "font-size: 17px"}, s.name)),
     el("div", {class: "cards2"}, [
-      ["Runs", String(s.runs), (s.name === "verify" ? "verifiers spawned" : s.calls + " tool calls") + ", " + fmtTurns(turns(s) / n) + " turns per run"],
+      ["Runs", String(s.runs), (s.name === "keel-verify" ? "verifiers spawned" : s.calls + " tool calls") + ", " + fmtTurns(turns(s) / n) + " turns per run"],
       ["Agent time per run", fmtMin(s.agent_s / n), fmtMin(s.agent_s) + " in total"],
       ["Tokens per run", fmtTok(total / n), pct(s.tokens.subagents, total) + " in subagents, " + cacheShare(s)],
       ["Waiting per run", fmtMin(s.wait_s / n), fmtMin(s.wait_s) + " in total"],
@@ -476,7 +476,7 @@ function renderDetail(s) {
     reruns.push(el("div", {class: "chart", style: "height: 110px; grid-template-columns: " + cols, role: "img", "aria-label": rr.map(([r, k]) => k + " runs had " + r).join(", ")}, rr.map(([r, k]) => el("div", {class: "col"}, el("span", {class: "n mono"}, String(k)), el("div", {class: "bar", style: "height: " + Math.round(k / max * 80) + "px; background: " + (r === "1" ? "var(--blue)" : "var(--orange)")})))));
     reruns.push(el("div", {class: "labels", style: "grid-template-columns: " + cols}, rr.map(([r]) => el("span", {}, r))));
   }
-  reruns.push(el("p", {style: "font-size: 13px; color: var(--body)"}, s.name === "verify" ? (v.verified_runs ? v.first_pass + " of " + v.verified_runs + " runs passed on their first recorded verdict. The chart counts verifiers spawned, which includes any that ended without recording one." : "No verified runs in the decision logs.") : "Reruns: " + rerunText(s) + "."));
+  reruns.push(el("p", {style: "font-size: 13px; color: var(--body)"}, s.name === "keel-verify" ? (v.verified_runs ? v.first_pass + " of " + v.verified_runs + " runs passed on their first recorded verdict. The chart counts verifiers spawned, which includes any that ended without recording one." : "No verified runs in the decision logs.") : "Reruns: " + rerunText(s) + "."));
   kids.push(el("div", {style: "display: flex; flex-direction: column; gap: 8px"}, reruns));
   const who = el("div", {class: "kv"});
   for (const [m, k] of Object.entries(s.models).sort((a, b) => b[1] - a[1])) who.append(el("span", {class: "mono"}, modelName(m)), el("span", {class: "mono"}, fmtTok(k) + " (" + pct(k, total) + ")"));

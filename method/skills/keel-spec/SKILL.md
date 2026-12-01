@@ -1,5 +1,5 @@
 ---
-name: spec
+name: keel-spec
 description: Write a Linear issue, or a Linear Project and its issues for a larger build, from the keel templates. Use when asked to create, write, draft or file an issue, ticket or spec, or to break a build down into issues.
 argument-hint: "<what needs doing>"
 ---
@@ -17,7 +17,7 @@ Nothing is created until the user says yes to the draft.
 ## 2. Size it
 
 - Fits in one PR into the base: an **issue**.
-- Ships value on its own but needs more than one PR: a **Project**, with one issue per commit, built in order on one branch by `/pickup` on the project.
+- Ships value on its own but needs more than one PR: a **Project**, with one issue per commit, built in order on one branch by `/keel-pickup` on the project.
 
 Say which, and why, in one line.
 
@@ -70,4 +70,4 @@ Leave every issue in its default state and unassigned unless the user said other
 ## 8. Report
 
 The issue IDs and their URLs.
-Do not branch or start building: `/pickup ABC-123` does that.
+Do not branch or start building: `/keel-pickup ABC-123` does that.

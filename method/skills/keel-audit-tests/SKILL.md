@@ -1,6 +1,6 @@
 ---
-name: audit-tests
-description: Audit tests for value - delete or rewrite the ones that pin constants, restate the implementation, duplicate an owner's coverage or keep a test-only seam alive, and confirm each that stays can fail. Use when asked to audit, review or prune tests, or as the audit step of /pickup, run by an agent that did not write the tests.
+name: keel-audit-tests
+description: Audit tests for value - delete or rewrite the ones that pin constants, restate the implementation, duplicate an owner's coverage or keep a test-only seam alive, and confirm each that stays can fail. Use when asked to audit, review or prune tests, or as the audit step of /keel-pickup, run by an agent that did not write the tests.
 argument-hint: "[diff | path | area]"
 ---
 
@@ -12,12 +12,12 @@ Read the repository's testing policy first, wherever its `CLAUDE.md` points, and
 ## 0. Audit with fresh eyes
 
 The tests are judged by an agent that did not write them, so the writer's reasoning cannot anchor the verdict.
-When this session wrote the tests, do not audit them here: spawn a `keel-agent` with the tree's path, the base branch, the issue ID, and the instruction to read `~/.keel/claude/skills/audit-tests/SKILL.md` and follow it on the diff.
+When this session wrote the tests, do not audit them here: spawn a `keel-agent` with the tree's path, the base branch, the issue ID, and the instruction to read `~/.keel/claude/skills/keel-audit-tests/SKILL.md` and follow it on the diff.
 Give it no summary of why the tests were written. Relay its report.
 
 ## 1. Scope
 
-- **Diff** (the default, and what `/pickup` asks for): every test file added or changed against the base (`keel base`, else the default branch), and the production code they cover.
+- **Diff** (the default, and what `/keel-pickup` asks for): every test file added or changed against the base (`keel base`, else the default branch), and the production code they cover.
 - **Path or area**: a sweep of one owner boundary or test tree, one coherent batch at a time.
 
 Before judging a test, read the whole test file, the production owner, its callers, overlapping tests at other layers, and `git log -p --follow` on both: why a test exists often lives in its commit or issue.

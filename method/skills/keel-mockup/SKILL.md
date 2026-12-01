@@ -1,6 +1,6 @@
 ---
-name: mockup
-description: Mock up an issue's UI change as a private claude.ai Artifact in the repository's own look - every role, state and width the audit named - and stop until the user approves it, so the build has a design to follow. Use when asked to mock up, design or sketch a UI change before building it, or as the mockup step of /pickup.
+name: keel-mockup
+description: Mock up an issue's UI change as a private claude.ai Artifact in the repository's own look - every role, state and width the audit named - and stop until the user approves it, so the build has a design to follow. Use when asked to mock up, design or sketch a UI change before building it, or as the mockup step of /keel-pickup.
 argument-hint: "[ABC-123]"
 ---
 
@@ -12,7 +12,7 @@ It writes no code in the repository and changes no git state.
 ## 1. Decide whether it applies
 
 - The issue is the argument, else the one in this conversation, else the branch name's ID.
-- The spec is the issue, its comments, and the `/audit-issue` write-up with its answered decisions.
+- The spec is the issue, its comments, and the `/keel-audit-issue` write-up with its answered decisions.
 - It applies when the audit's affected systems include the UI layer: a new screen, or a change to what an existing one shows or how it behaves.
 - It does not apply to a change with no UI, or one that only rewords copy the audit already settled: skip it and say why.
 
@@ -48,9 +48,9 @@ A design question the issue left open is the user's to settle here: do not settl
 ## 5. Record it
 
 Once approved, add one comment to the issue with `keel linear comment <ID> --body <file>`: the mockup's link, the date it was approved, and any decision made while reviewing it.
-That comment is what `/implement`, `/e2e` and the verifier work from.
+That comment is what `/keel-implement`, `/keel-e2e` and the verifier work from.
 
 ## 6. Report
 
 The link, the frames and the acceptance check each shows, the decisions made in review, and the Linear comment's URL.
-The mockup shows intent, not pixels: it is drawn in HTML, not the repository's own components, so the real screens are judged by `/e2e` against it.
+The mockup shows intent, not pixels: it is drawn in HTML, not the repository's own components, so the real screens are judged by `/keel-e2e` against it.

@@ -1,6 +1,6 @@
 ---
 name: keel-verifier
-description: Verify a change by running it, not reading it - the done check, the tests the diff touches, and the app when the change is visible - and end with VERDICT: pass or VERDICT: fail. Has no Edit or Write tools. Spawned by /verify; never resumed, a fresh one each time.
+description: Verify a change by running it, not reading it - the done check, the tests the diff touches, and the app when the change is visible - and end with VERDICT: pass or VERDICT: fail. Has no Edit or Write tools. Spawned by /keel-verify; never resumed, a fresh one each time.
 tools: Bash, Read, Grep, Glob
 ---
 

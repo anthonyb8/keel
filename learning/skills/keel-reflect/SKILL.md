@@ -1,6 +1,6 @@
 ---
-name: reflect
-description: Turn what went wrong in this session or run into proposed edits to keel, each tied to evidence and placed at the strongest level that would have prevented it, held until it happens twice, and applied only on approval. Run only when the user types /reflect.
+name: keel-reflect
+description: Turn what went wrong in this session or run into proposed edits to keel, each tied to evidence and placed at the strongest level that would have prevented it, held until it happens twice, and applied only on approval. Run only when the user types /keel-reflect.
 disable-model-invocation: true
 argument-hint: "[run tree path]"
 ---
@@ -48,7 +48,7 @@ Reuse a key from `~/.local/state/keel/learning/seen.tsv` when the finding is the
 Pipe the array to `keel reflect triage <session id>`. It applies the twice rule and the ordering in code:
 
 - **Rejected**: no evidence, an unknown level, or no reason the stronger levels do not fit.
-- **Held**: seen for the first time; recorded in `seen.tsv` and proposed only when a later `/reflect` sees it again.
+- **Held**: seen for the first time; recorded in `seen.tsv` and proposed only when a later `/keel-reflect` sees it again.
 - **Accepted**: seen before, strongest level first.
 
 ## 5. Approve
@@ -58,7 +58,7 @@ List the Held and Rejected items in one line each. Then stop, and let the user p
 
 ## 6. Apply
 
-Apply only the approved edits, in a keel worktree on a branch named for the reflection (`EnterWorktree name=reflect/<date>-<slug>` in the keel repository), uncommitted, ready for `/ship`.
+Apply only the approved edits, in a keel worktree on a branch named for the reflection (`EnterWorktree name=reflect/<date>-<slug>` in the keel repository), uncommitted, ready for `/keel-ship`.
 Never edit `~/.keel/claude` directly: every change to keel is reviewed like code.
 An edit to a pack's `rules.md` is shown as a diff for the user to apply, until packs move into their repositories.
 A change under `method/` or `trust/` needs an eval result before its PR can pass CI: say so, and offer `keel eval <playbook> --variant <the worktree>`.

@@ -1,5 +1,5 @@
 ---
-name: catchup
+name: keel-catchup
 description: Catch up on a keel run - what needs your attention, the steps and their results, and what the done check last said - reviewed by a fresh agent with no stake in the work. Read-only. Use when asked to catch up on, summarise or review a run, or after an unattended run ends.
 argument-hint: "[tree path]"
 ---

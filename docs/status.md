@@ -55,7 +55,7 @@ A verifier that hands its report back through a SubagentHandback call has it rec
 
 That file keeps only the last verdict, so every verdict is also appended to `~/.local/state/keel/verdicts.jsonl`, one JSON object per line: `{at, verdict, category, tree, path, run_started_at, playbook, step}`, with `category` the costliest kind of finding the verifier named on its `CATEGORY:` line (`behaviour`, `done-check`, `suite`, `lint`, `uncommitted` or `other`; `unknown` when it named none, and null on a pass), with `run_started_at`, `playbook` and `step` (the run's `current`) taken from the tree's active run, and null when it has none.
 The verifier rounds a change took before it passed are counted from it.
-`/ship` reads it before a push, so the session that did the work never reports its own pass.
+`/keel-ship` reads it before a push, so the session that did the work never reports its own pass.
 
 ## Script events
 
