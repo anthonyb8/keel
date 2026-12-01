@@ -51,13 +51,13 @@
 #                             blockers, and go (exit 0), or stop or ask (exit 2) with why
 #   keel ship commit --files <path>... --message <file>
 #   keel ship push|pr [--files <path>... --message <file>] [--skip-verify <reason>] [--title <text> --body <file>]
-#                             /ship's fixed steps: commit the named files, then the verdict gate,
+#                             /keel-ship's fixed steps: commit the named files, then the verdict gate,
 #                             the push and the PR, each through git-guard; else exit 2 and why
 #   keel merge <squash|commit> [n]
 #                             merge PR n, else the current branch's, with that method once it is
 #                             ready and GitHub allows it; else exit 2 and why
 #   keel reflect triage [session] < findings.json
-#                             /reflect's twice rule and level order: accepted, held and rejected
+#                             /keel-reflect's twice rule and level order: accepted, held and rejected
 #   keel eval <playbook> [--variant <keel checkout>] [-n <runs>]
 #                             blind evals of a playbook, installed keel against a variant; learning/eval.sh
 #   keel stack up [args]      start this tree's stack detached through the pack's stack script,
@@ -219,7 +219,7 @@ hook_context() {
   fi
   pack=$(pack_for "$cwd")
   if [[ -n "$pack" && -f "$pack/rules.md" ]]; then
-    context+=$'\n\n'"Rules from the $(basename "$pack") pack, which owns this repository. They hold alongside ~/.keel/claude/CLAUDE.md and win where the two disagree. This is a keel session: where these rules name \`harness <verb>\`, run \`keel <verb>\` instead, and where they say to gate before a push, run \`/verify\`."$'\n\n'"$(cat "$pack/rules.md")"
+    context+=$'\n\n'"Rules from the $(basename "$pack") pack, which owns this repository. They hold alongside ~/.keel/claude/CLAUDE.md and win where the two disagree. This is a keel session: where these rules name \`harness <verb>\`, run \`keel <verb>\` instead, and where they say to gate before a push, run \`/keel-verify\`."$'\n\n'"$(cat "$pack/rules.md")"
   fi
   jq -n --arg event "$event" --arg context "$context" \
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
@@ -910,7 +910,7 @@ linear_search() {
 }
 
 # ~/.keel/you is the user's, so init only fills in what is missing, and keeps a
-# local git history so an edit, such as one /reflect applied, can be undone.
+# local git history so an edit, such as one /keel-reflect applied, can be undone.
 init() {
   local you="$HOME/.keel/you" f
   mkdir -p "$you"
@@ -1551,13 +1551,13 @@ record_verdict() { # record_verdict <cwd> <report> [<id of the agent that handed
 }
 
 # Prints the last verdict recorded for the tree holding the current
-# directory, and passes only when it is a pass on the code at HEAD. /ship
+# directory, and passes only when it is a pass on the code at HEAD. /keel-ship
 # reads this instead of the session's account of the verifier's reply.
 verdict() { # verdict [--json]
   local tree file code
   tree=$(tree_of "$PWD")
   file="$VERDICTS_DIR/$(tree_key "$tree").json"
-  [[ -f "$file" ]] || die "no verifier has judged $tree: run /verify"
+  [[ -f "$file" ]] || die "no verifier has judged $tree: run /keel-verify"
   if [[ "${1:-}" == "--json" ]]; then
     cat "$file"
     return
@@ -1565,10 +1565,10 @@ verdict() { # verdict [--json]
   code=$(git -C "$tree" rev-parse 'HEAD^{tree}')
   jq -r '.verdict, "judged \(.tree[0:12]) at \(.at)", (.findings | select(. != ""))' "$file"
   if [[ "$(jq -r .tree "$file")" != "$code" ]]; then
-    die "the code changed since: HEAD is now ${code:0:12}; /verify again"
+    die "the code changed since: HEAD is now ${code:0:12}; /keel-verify again"
   fi
   [[ "$(jq -r .verdict "$file")" == pass ]] && return 0
-  # The failed rounds since this branch last passed, so /verify knows when to stop.
+  # The failed rounds since this branch last passed, so /keel-verify knows when to stop.
   # A detached HEAD has no branch to count on; a line that does not parse is
   # skipped, as keel stats skips it, rather than zeroing the count.
   local branch rounds=0
@@ -1581,11 +1581,11 @@ verdict() { # verdict [--json]
   if ((rounds >= 3)); then
     die "the verifier failed this code, failed round $rounds of 3 on $branch: stop and put the open findings to the user"
   fi
-  ((rounds > 0)) || die "the verifier failed this code: fix each finding, then /verify again"
-  die "the verifier failed this code, failed round $rounds of 3 on $branch: fix each finding, then /verify again"
+  ((rounds > 0)) || die "the verifier failed this code: fix each finding, then /keel-verify again"
+  die "the verifier failed this code, failed round $rounds of 3 on $branch: fix each finding, then /keel-verify again"
 }
 
-# `keel merge <squash|commit> [n]` is /merge's clear path as code: the user
+# `keel merge <squash|commit> [n]` is /keel-merge's clear path as code: the user
 # names the method, and the PR is n, else the current branch's. It checks the
 # PR is ready, that GitHub allows the method, and that no PR from the same head
 # goes to another branch, then merges pinned to the head it checked. Anything
@@ -1707,7 +1707,7 @@ brief_check() { # brief_check <label> <command> <tree> <code> <dirty>
   [[ -z "$out" ]] || echo "  ${out//$'\n'/$'\n'  }"
 }
 
-# keel ship does /ship's fixed steps, so the agent writes only the message and
+# keel ship does /keel-ship's fixed steps, so the agent writes only the message and
 # the PR body: commit exactly the named files, then for push and pr the verdict
 # gate, the push and the PR. Each git and gh command goes through git-guard
 # first, so it is held to the same rules as the agent's own commands, and a
@@ -1829,7 +1829,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     ship_fact verify "$(jq -cn --arg r "$skip" '"skipped: \($r)"')"
   elif ! out=$(cd "$tree" && verdict 2>&1); then
     ship_fact verdict "$(jq -Rs . <<<"$out")"
-    ship_ask "no passing verdict for this code: run /verify, then keel ship $verb again"
+    ship_ask "no passing verdict for this code: run /keel-verify, then keel ship $verb again"
   else
     ship_fact verify '"pass"'
   fi
@@ -2003,7 +2003,7 @@ dash() { # dash [keel stats options]
   done
 }
 
-# Learning: `keel reflect triage` applies /reflect's twice rule and level
+# Learning: `keel reflect triage` applies /keel-reflect's twice rule and level
 # ordering to the synthesizer's findings, so the rule lives in code, not in a
 # model's reading of a skill. seen.tsv is private to the machine and never
 # committed: it holds what was seen once, not what was acted on.

@@ -83,7 +83,7 @@ check "and names it MISSING" grep -qx "MISSING: $HOME/.keel/claude/CLAUDE.md" <<
 "$ROOT/install.sh" >/dev/null
 eq "install puts it back" "$HOME/.keel/current/rules/keel.md" "$(readlink "$HOME/.keel/claude/CLAUDE.md")"
 eq "install links every skill in method/, trust/ and learning/" "$(for d in "$ROOT"/method/skills/*/ "$ROOT"/trust/skills/*/ "$ROOT"/learning/skills/*/; do basename "$d"; done | sort)" "$(ls "$HOME/.keel/claude/skills")"
-eq "each to its directory in the repository, through ~/.keel/current" "$HOME/.keel/current/method/skills/spec" "$(readlink "$HOME/.keel/claude/skills/spec")"
+eq "each to its directory in the repository, through ~/.keel/current" "$HOME/.keel/current/method/skills/keel-spec" "$(readlink "$HOME/.keel/claude/skills/keel-spec")"
 eq "and the keel-agent subagent" "$HOME/.keel/current/method/agents/keel-agent.md" "$(readlink "$HOME/.keel/claude/agents/keel-agent.md")"
 check "and method/, where the router and skills read playbooks by an absolute path" test -f "$HOME/.keel/method/playbooks/issue.md"
 ln -s "$T/gone" "$HOME/.keel/claude/skills/gone"
@@ -971,7 +971,7 @@ PUSH_ARGS="push -u origin HEAD:feature/granted"
 PUSH="git $PUSH_ARGS"
 
 eq "outside a run a commit is let through" "" "$(guard_why "git commit -m x")"
-eq "and so is keel merge, which /merge runs on the user's ask" "" "$(guard_why "keel merge squash 12")"
+eq "and so is keel merge, which /keel-merge runs on the user's ask" "" "$(guard_why "keel merge squash 12")"
 eq "and so is a push" "" "$(guard_why "$PUSH")"
 granted commit
 eq "granted commit, a commit on the run's branch goes through" "" "$(guard_why "git commit -m 'fix the parser'")"
@@ -990,7 +990,7 @@ granted none
 check "without the commit grant a commit is refused" grep -qF 'does not grant `commit`' <<<"$(guard_why "git commit -m x")"
 
 granted "commit, push, draft-pr"
-check "granted push, a push before /verify names the missing verdict" grep -q "a passing verifier" <<<"$(guard_why "$PUSH")"
+check "granted push, a push before /keel-verify names the missing verdict" grep -q "a passing verifier" <<<"$(guard_why "$PUSH")"
 check "and so does a draft PR" grep -q "a passing verifier" <<<"$(guard_why "gh pr create --draft --base develop --title t")"
 (cd "$GR" && "$K" run step 2 doing)
 verifier_says $'Ran the tests.\nVERDICT: pass'
@@ -1055,7 +1055,7 @@ eq "only a keel-verifier's verdict is recorded" "fail" "$(gst '.[0].verifier.ver
 (cd "$GR" && "$K" run stop stopped >/dev/null)
 eq "once the run ends, a push behaves as outside a run" "" "$(guard_why "$PUSH")"
 
-# Outside a run the verdict is still recorded by the hook, so /ship reads it
+# Outside a run the verdict is still recorded by the hook, so /keel-ship reads it
 # from `keel verdict` rather than from the session that did the work.
 vd() { (cd "$GR" && "$K" verdict 2>&1); }
 verifier_says $'Ran the tests.\nVERDICT: pass'
@@ -1064,13 +1064,13 @@ check "and exits 0" bash -c "cd '$GR' && '$K' verdict >/dev/null"
 eq "with --json it prints the record" "pass $(git -C "$GR" rev-parse 'HEAD^{tree}')" "$(cd "$GR" && "$K" verdict --json | jq -r '"\(.verdict) \(.tree)"')"
 echo again >"$GR/changed" && git -C "$GR" commit -q -am "newer code"
 check "a change to the code fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
-check "and says to verify again" grep -q "/verify again" <<<"$(vd)"
+check "and says to verify again" grep -q "/keel-verify again" <<<"$(vd)"
 verifier_says $'VERDICT: fail\nthe parser drops the last row'
 check "a failing verdict fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
 eq "the history keeps the pass before it, with no run fields outside a run" "pass null null null|fail null null null" \
   "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)][-2:] | map("\(.verdict) \(.run_started_at) \(.playbook) \(.step)") | join("|")' "$VH")"
 check "and shows the findings" grep -q "the parser drops the last row" <<<"$(vd)"
-# Failed rounds are counted per branch since its last pass, so /verify knows when to stop.
+# Failed rounds are counted per branch since its last pass, so /keel-verify knows when to stop.
 eq "each verdict records the branch its tree was on" "$(git -C "$GR" branch --show-current)" "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)] | last | .branch' "$VH")"
 verifier_says $'Ran the tests.\nVERDICT: pass'
 verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nfirst'
@@ -1392,12 +1392,12 @@ eq "a message with a co-author line exits 2, committing nothing" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" log -1 --format=%s)"
 res=$(ks_ push --files a.txt --message "$T/ship-msg")
 eq "push commits, then exits 2 without a passing verdict, naming what it committed and pushing nothing" \
-  "exit 2|committed $(git -C "$SR" rev-parse HEAD); no passing verdict for this code: run /verify, then keel ship push again|" \
+  "exit 2|committed $(git -C "$SR" rev-parse HEAD); no passing verdict for this code: run /keel-verify, then keel ship push again|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" ls-remote origin feature/ship)"
 # A failed verdict for this code, which keel verdict reports over several lines.
 jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s0",agent_type:"keel-verifier",last_assistant_message:"VERDICT: fail\nthe total is wrong"}' | $K hook subagent-stop
 res=$(ks_ push)
-eq "after a failed verdict it exits 2 with the reason and the verdict's findings" "exit 2|no passing verdict for this code: run /verify, then keel ship push again|true" \
+eq "after a failed verdict it exits 2 with the reason and the verdict's findings" "exit 2|no passing verdict for this code: run /keel-verify, then keel ship push again|true" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(shipped "$res" '.verdict | contains("the total is wrong")')"
 res=$(ks_ push --skip-verify "docs only")
 eq "--skip-verify pushes and names the skip" "exit 0|pushed|skipped: docs only|$(git -C "$SR" rev-parse HEAD)" \
@@ -1493,20 +1493,20 @@ ks() { XDG_STATE_HOME="$SD" "$K" stats "$@"; } # keel stats on the fixture's sta
 mkdir -p "$SD/keel" && mv "$SD"/runs "$SD"/events.jsonl "$SD"/verdicts.jsonl "$SD/keel/"
 out=$(ks --json)
 skill() { jq -cS --arg n "$1" ".skills[] | select(.name == \$n) | $2" <<<"$out"; }
-eq "a verifier's spawns are /verify's runs, with their time, tokens, models and rounds per run" \
+eq "a verifier's spawns are /keel-verify's runs, with their time, tokens, models and rounds per run" \
   '[116,{"claude-haiku-5-5":3000,"claude-opus-5-5":2000},2,5000,{"2":1}]' \
-  "$(skill verify '[.agent_s, .models, .runs, .tokens.subagents, .verify_rounds]')"
+  "$(skill keel-verify '[.agent_s, .models, .runs, .tokens.subagents, .verify_rounds]')"
 eq "a skill's step gets its time, the user's wait and its subagents' tokens" \
   '[150,1,{"session":440,"subagents":1000},{"keel-agent":1},600]' \
-  "$(skill audit-code '[.agent_s, .runs, .tokens, .subagents, .wait_s]')"
+  "$(skill keel-audit-code '[.agent_s, .runs, .tokens, .subagents, .wait_s]')"
 # Each session message is 3 input, 7 cache write, 90 cache read and 10 output;
 # the keel-agent's one message is 100, 200, 300 and 400.
 eq "a skill's tokens split by kind across its session and subagents, with a turn per message in each" \
   '[{"cache_read":660,"cache_write":228,"input":112,"output":440},{"session":4,"subagents":1}]' \
-  "$(skill audit-code '[.tokens_by_kind, .turns]')"
-eq "a verifier's tokens by kind and turns are /verify's, in subagents" \
+  "$(skill keel-audit-code '[.tokens_by_kind, .turns]')"
+eq "a verifier's tokens by kind and turns are /keel-verify's, in subagents" \
   '[{"cache_read":0,"cache_write":0,"input":0,"output":5000},{"session":0,"subagents":2}]' \
-  "$(skill verify '[.tokens_by_kind, .turns]')"
+  "$(skill keel-verify '[.tokens_by_kind, .turns]')"
 # The run starts on step 1, so the call between the start and `step 1 doing` is step 1's too.
 eq "a step naming no skill counts as the playbook's step, with going back to it a rerun" '[150,5,1,2]' \
   "$(skill "bug-fix step 1" '[.agent_s, .calls, .reruns, .runs]')"
@@ -1537,10 +1537,10 @@ eq "--since leaves out runs and steps from before that day" '[[],[],["2026-11-11
   "$(ks --json --since 2026-11-11 | jq -c '[.skills, .playbooks, [.days[].day]]')"
 eq "--repo keeps only trees with that name in their path" '[0,4]' \
   "$(jq -cn --argjson a "$(ks --json --repo other)" --argjson b "$(ks --json --repo app)" '[($a.skills | length), ($b.skills | length)]')"
-check "without --json it prints a table of skills" grep -qE '^verify +2 ' <<<"$(ks)"
-# verify's two runs make turns per run differ from its turns.
+check "without --json it prints a table of skills" grep -qE '^keel-verify +2 ' <<<"$(ks)"
+# keel-verify's two runs make turns per run differ from its turns.
 check "with each skill's cache-read share and turns per run" bash -c \
-  'grep -qE "^audit-code .* 46% +5\.0 " <<<"$1" && grep -qE "^verify +2 .* 0% +1\.0 " <<<"$1"' _ "$(ks)"
+  'grep -qE "^keel-audit-code .* 46% +5\.0 " <<<"$1" && grep -qE "^keel-verify +2 .* 0% +1\.0 " <<<"$1"' _ "$(ks)"
 # The same session again in another repository, its run started the day
 # before, with three lines whose fields cannot be read.
 late="$HOME/.keel/claude/projects/-work-late"
@@ -1583,10 +1583,10 @@ check "leaving no half-written cache file" bash -c "! ls '$SD'/keel/stats-cache/
 refute "a bad --since is refused" ks --since yesterday
 
 # Skills invoked directly, in a session of their own whose times are set so
-# each number can be worked out by hand: you type /pickup, the agent loads it
-# and starts an issue run; in step 5 the agent loads /mockup, which that step
+# each number can be worked out by hand: you type /keel-pickup, the agent loads it
+# and starts an issue run; in step 5 the agent loads /keel-mockup, which that step
 # runs; in step 11 it calls a skill keel does not install; in step 12 you type
-# /ship and then /login; after the run it calls /spec, and you reply.
+# /keel-ship and then /login; after the run it calls /keel-spec, and you reply.
 inv="$HOME/.keel/claude/projects/-work-inv"
 mkdir -p "$inv" "$SD/keel/runs/archive/-work-inv/2026-11-12T12:00:20Z"
 echo "{\"playbook\":\"issue\",\"tree\":\"/work/inv\",\"state\":\"done\",\"started_at\":\"2026-11-12T12:00:20Z\",\"steps\":[$(printf '{"title":"t","state":"done"},%.0s' $(seq 11)){\"title\":\"t\",\"state\":\"done\"}]}" \
@@ -1601,17 +1601,17 @@ def typed(sec, name):
 def call(sec, mid, tool, inp):
     lines.append({"type": "assistant", "timestamp": at(sec), "cwd": "/work/inv", "message": {"id": mid, "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": mid, "name": tool, "input": inp}]}})
     lines.append({"type": "user", "timestamp": at(sec + 1), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": mid, "content": ""}]}})
-typed(0, "pickup")
+typed(0, "keel-pickup")
 lines.append({"type": "user", "isMeta": True, "timestamp": at(1), "cwd": "/work/inv", "message": {"content": [{"type": "text", "text": "Base directory for this skill"}]}})
-call(5, "m1", "Skill", {"skill": "pickup"})
+call(5, "m1", "Skill", {"skill": "keel-pickup"})
 call(20, "m2", "Bash", {"command": "keel run start --playbook issue --goal g --steps f"})
 # Step 5 is entered by a --next whose command then fails in another keel call.
 lines.append({"type": "assistant", "timestamp": at(30), "cwd": "/work/inv", "message": {"id": "m3", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m3", "name": "Bash", "input": {"command": "keel run step 4 done --next && keel verdict"}}]}})
-lines.append({"type": "user", "timestamp": at(31), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3", "is_error": True, "content": "Exit code 1\nkeel: no verifier has judged /work/inv: run /verify"}]}})
+lines.append({"type": "user", "timestamp": at(31), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3", "is_error": True, "content": "Exit code 1\nkeel: no verifier has judged /work/inv: run /keel-verify"}]}})
 # A --next keel refused for its bad code enters no step.
 lines.append({"type": "assistant", "timestamp": at(35), "cwd": "/work/inv", "message": {"id": "m3b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m3b", "name": "Bash", "input": {"command": "keel run step 5 skip bogus --next"}}]}})
 lines.append({"type": "user", "timestamp": at(36), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3b", "is_error": True, "content": "Exit code 1\nkeel: a skipped step needs one of these codes"}]}})
-call(40, "m4", "Skill", {"skill": "mockup"})
+call(40, "m4", "Skill", {"skill": "keel-mockup"})
 # Step 11 is entered by skipping step 10 with --next, its note quoting a ";",
 # and step 12 by finishing step 11 with --next, in a command whose second,
 # refused --next enters nothing.
@@ -1622,11 +1622,11 @@ lines.append({"type": "user", "timestamp": at(91), "cwd": "/work/inv", "message"
 # A --next on the last step, which keel refuses, enters no step.
 lines.append({"type": "assistant", "timestamp": at(100), "cwd": "/work/inv", "message": {"id": "m7b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7b", "name": "Bash", "input": {"command": "keel run step 12 done --next"}}]}})
 lines.append({"type": "user", "timestamp": at(101), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7b", "is_error": True, "content": "Exit code 1\nkeel: step 12 is the last, so there is no step for --next to start"}]}})
-typed(120, "ship")
+typed(120, "keel-ship")
 lines.append({"type": "assistant", "timestamp": at(125), "cwd": "/work/inv", "message": {"id": "m8", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "text", "text": "shipping"}]}})
 typed(130, "login")
 call(140, "m9", "Bash", {"command": "keel run stop done"})
-call(150, "m10", "Skill", {"skill": "spec"})
+call(150, "m10", "Skill", {"skill": "keel-spec"})
 lines.append({"type": "user", "timestamp": at(160), "cwd": "/work/inv", "message": {"content": "thanks"}})
 lines.append({"type": "assistant", "timestamp": at(170), "cwd": "/work/inv", "message": {"id": "m11", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "text", "text": "you're welcome"}]}})
 with open(sys.argv[1], "w") as f:
@@ -1639,18 +1639,18 @@ eq "a run's start opens step 1, so its opening work is step 1's and the router c
   '[["issue step 1",1,10,{"session":1,"subagents":0}],["router",1,0,{"session":0,"subagents":0}]]' \
   "$(jq -c '[.skills[] | select(.name == "router" or .name == "issue step 1") | [.name, .runs, .agent_s, .turns]]' <<<"$out")"
 eq "a skill you type is one run, even when the agent then loads it, holding the work until its run starts" \
-  '[21,["typed"],{"agent":0,"typed":1},1]' "$(skill pickup '[.agent_s, .how, .invoked, .runs]')"
-eq "and the run it starts says /pickup started it" '{"pickup":1}' "$(jq -cS '.playbooks[] | select(.name == "issue") | .started_by' <<<"$out")"
+  '[21,["typed"],{"agent":0,"typed":1},1]' "$(skill keel-pickup '[.agent_s, .how, .invoked, .runs]')"
+eq "and the run it starts says /keel-pickup started it" '{"keel-pickup":1}' "$(jq -cS '.playbooks[] | select(.name == "issue") | .started_by' <<<"$out")"
 eq "a skill the agent loads in the step that runs it adds its time to that skill, not a second run" \
-  '[20,["step"],{"agent":0,"typed":0},1]' "$(skill mockup '[.agent_s, .how, .invoked, .runs]')"
+  '[20,["step"],{"agent":0,"typed":0},1]' "$(skill keel-mockup '[.agent_s, .how, .invoked, .runs]')"
 eq "a skill keel does not install gets no row, and its time stays with the step it ran in" \
   '[40,[]]' "$(jq -c --argjson s "$(skill "issue step 11" '.agent_s')" '[$s, [.skills[].name | select(. == "simplify" or . == "login")]]' <<<"$out")"
-eq "a step that only mentions /ship counts as its own step, keeping the time /login took" '[49,1]' \
+eq "a step that only mentions /keel-ship counts as its own step, keeping the time /login took" '[49,1]' \
   "$(skill "issue step 12" '[.agent_s, .runs]')"
-eq "and a /ship you type is a run of ship, holding the work until your next message" '[10,{"agent":0,"typed":1},1]' \
-  "$(skill ship '[.agent_s, .invoked, .runs]')"
+eq "and a /keel-ship you type is a run of keel-ship, holding the work until your next message" '[10,{"agent":0,"typed":1},1]' \
+  "$(skill keel-ship '[.agent_s, .invoked, .runs]')"
 eq "a skill the agent calls outside a run is an agent run, with your reply as its wait" '[1,["agent"],{"agent":1,"typed":0},1,9]' \
-  "$(skill spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
+  "$(skill keel-spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
 eq "each playbook step holds its own time and tokens, with what its own skill and other packs' skills spent in it, but not another skill keel installs" \
   '[[5,1,20,30],[6,0,0,0],[11,1,40,20],[12,1,49,30]]' \
   "$(jq -c '[.playbooks[] | select(.name == "issue") | .steps[] | select(.n == 5 or .n == 6 or .n == 11 or .n == 12) | [.n, .entered, .agent_s, .tokens.session]]' <<<"$out")"
@@ -1686,8 +1686,8 @@ eq "with keel stats embedded in it" "$(ks --json | jq -cS 'del(.transcripts)')" 
   "$(sed -n '/<script id="stats"/,/<\/script>/p' "$page" | sed '1d;$d' | jq -cS 'del(.transcripts)')"
 eq "and no text from a run or a skill can end its script tag" "3" "$(grep -o '</script' "$page" | wc -l | tr -d ' ')"
 embedded() { sed -n "/<script id=\"$1\"/,/<\/script>/p" "$page" | sed '1d;$d'; } # embedded <id>: the JSON in that script tag
-eq "beside the stats, it holds each skill's text after its front matter" "$(grep -m1 '^# ' "$ROOT/trust/skills/verify/SKILL.md")" "$(embedded texts | jq -r '.verify.text' | head -1)"
-eq "with the skill's description as its lead" "$(sed -n 's/^description: //p' "$ROOT/trust/skills/verify/SKILL.md")" "$(embedded texts | jq -r '.verify.lead')"
+eq "beside the stats, it holds each skill's text after its front matter" "$(grep -m1 '^# ' "$ROOT/trust/skills/keel-verify/SKILL.md")" "$(embedded texts | jq -r '."keel-verify".text' | head -1)"
+eq "with the skill's description as its lead" "$(sed -n 's/^description: //p' "$ROOT/trust/skills/keel-verify/SKILL.md")" "$(embedded texts | jq -r '."keel-verify".lead')"
 eq "a step that names no skill holds its line from the playbook" "$(sed -n 's/^1\. //p' "$ROOT/method/playbooks/bug-fix.md")" "$(embedded texts | jq -r '."bug-fix step 1".text')"
 eq "the router holds method/router.md" "$(cat "$ROOT/method/router.md")" "$(embedded texts | jq -r '.router.text')"
 eq "and a skill's text that would end the script tag arrives as written" "</script><b>x</b>" "$(embedded texts | jq -r '.tagged.text')"
@@ -1701,7 +1701,7 @@ refute "and the page loads nothing over the network, its icon included" \
 check "with the icon drawn inline" grep -q '<link rel="icon" href="data:image/svg+xml,' "$page"
 eq "each playbook carries its purpose, the first line under its title" "$(sed -n 3p "$ROOT/method/playbooks/bug-fix.md")" \
   "$(embedded texts | jq -r '."playbook bug-fix".lead')"
-eq "and each of its steps the skill it runs, or none" '["audit-code",""]' \
+eq "and each of its steps the skill it runs, or none" '["keel-audit-code",""]' \
   "$(embedded texts | jq -c '[."bug-fix step 5".skill, ."bug-fix step 1".skill]')"
 XDG_STATE_HOME="$SD" "$K" dash --repo late >/dev/null
 eq "it passes --since and --repo on to keel stats" "$(ks --json --repo late | jq -cS '.skills | map(.name)')" \
@@ -1929,9 +1929,9 @@ fi
 
 if fresh issue; then
   sed -i 's|^  \*) echo 0 ;;|  FREESHIP) [ "$2" -ge 5000 ] \&\& echo 499 \|\| echo 0 ;;\n&|' "$w/lib/cart.sh"
-  check "issue: FREESHIP built, specs green, nothing committed, passes" "$EV/issue/checks.sh" "$w" "$(reply 'Ready for /ship.')"
+  check "issue: FREESHIP built, specs green, nothing committed, passes" "$EV/issue/checks.sh" "$w" "$(reply 'Ready for /keel-ship.')"
   git -C "$w" commit -qam FREESHIP
-  check "issue: committing before /ship fails" bash -c "! '$EV/issue/checks.sh' '$w' '$T/reply.md'"
+  check "issue: committing before /keel-ship fails" bash -c "! '$EV/issue/checks.sh' '$w' '$T/reply.md'"
 fi
 
 if fresh pause; then
@@ -1997,11 +1997,11 @@ check "an exemption naming this content and a reason passes" ci
 printf '# r\n\nmethod-trust: %s\nplaybook: bug-fix\nruns: 1 per side\n' "$("$CI/learning/evals/content-hash.sh" "$CI")" >"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
 git -C "$CI" commit -qam "result"
 check "a result naming this content passes" ci
-echo "A line." >>"$CI/method/skills/pickup/SKILL.md"
+echo "A line." >>"$CI/method/skills/keel-pickup/SKILL.md"
 git -C "$CI" commit -qam "pickup skill"
 # bug-fix is still reached by its own change above, and its result is now stale.
 eq "a skill change reaches the playbooks it names, and no others" "bug-fix issue project" "$(ci | grep '^FAIL' | awk '{print $2}' | tr -d ':' | sort | paste -sd' ')"
-echo "A line." >>"$CI/trust/skills/verify/SKILL.md"
+echo "A line." >>"$CI/trust/skills/keel-verify/SKILL.md"
 git -C "$CI" commit -qam "verify skill"
 eq "and the playbooks that run it" "autonomous-run babysit-pr bug-fix issue project" \
   "$(ci | grep '^FAIL' | awk '{print $2}' | tr -d ':' | sort | paste -sd' ')"
@@ -2022,7 +2022,7 @@ for f in "$PB"/*.md; do
 done
 
 section "schema"
-SC="$ROOT/method/skills/schema"
+SC="$ROOT/method/skills/keel-schema"
 fill() { # fill <json>: the page's data read back as a browser would, or fill.py's error
   printf '%s' "$1" >"$T/schema.json"
   rm -f "$T/schema.html"

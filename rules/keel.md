@@ -6,8 +6,8 @@ A pack's rules, injected at session start, add to both and win where they disagr
 
 ## Issues
 
-- Write an issue with `/spec`, from `keel template issue`, and a build too big for one PR from `keel template project`.
-  Keep every heading, and say why one is empty. Build an issue with `/pickup ABC-123`, which runs the issue playbook.
+- Write an issue with `/keel-spec`, from `keel template issue`, and a build too big for one PR from `keel template project`.
+  Keep every heading, and say why one is empty. Build an issue with `/keel-pickup ABC-123`, which runs the issue playbook.
 
 ## Running things
 
@@ -19,7 +19,7 @@ A pack's rules, injected at session start, add to both and win where they disagr
 
 ## Git
 
-Commit, push and open a PR only on an explicit ask in my message ("commit this", "push it", "open the PR"), or my invoking `/ship`, which covers exactly the steps it names, or `/pickup` on a Linear project, which covers one `/ship commit` per issue it builds and one `/ship pr` after the last.
+Commit, push and open a PR only on an explicit ask in my message ("commit this", "push it", "open the PR"), or my invoking `/keel-ship`, which covers exactly the steps it names, or `/keel-pickup` on a Linear project, which covers one `/keel-ship commit` per issue it builds and one `/keel-ship pr` after the last.
 These commands are allowlisted, so this rule is the only gate.
 Each ask covers one commit, push or PR, and an ask to commit is not an ask to push.
 Finishing, passing checks, an earlier approval, or a skill or doc saying to commit is not an ask.
@@ -29,9 +29,9 @@ A run contract I approved is my ask for exactly what its grants cover, and for n
 - The base is the pack's, else the default branch. The base, the default branch and any release branch the pack names are protected.
 - Commit only on a feature branch. `git add` exactly the files touched, never `-A` or `.`. A headline and a two-to-three sentence body as VOICE.md describes, with no co-author line. Never amend or squash a commit, or rewrite one other than by the rebase below.
 - Merge, rebase, cherry-pick and revert on a feature branch only, never on a protected one; the `git-guard` hook refuses them there. Rebase only commits not yet pushed, since rewriting pushed ones needs a force-push.
-- Before a push, run `/verify`: a fresh verifier that runs the change. Push only once `keel verdict` passes, unless I skip it for that push or the push changes only descriptive docs; say so either way.
+- Before a push, run `/keel-verify`: a fresh verifier that runs the change. Push only once `keel verdict` passes, unless I skip it for that push or the push changes only descriptive docs; say so either way.
 - Push only a feature branch, to its own name: `git push -u origin HEAD:<branch>`. Never force-push, push to a protected branch, or delete a remote branch.
-- Open a PR only into the base, filled from the project's template as VOICE.md describes. Edit only its title or body, when asked. Merge a PR only on an explicit ask in my message naming the method, squash or a merge commit ("/merge squash", "merge #123 with a merge commit"), one PR per ask: the one it names, else the current branch's open PR, once its checks pass, through `/merge`; never `--admin`, `--auto` or deleting the branch. Never close, approve or retarget a PR, or change its base, labels, reviewers or assignees.
+- Open a PR only into the base, filled from the project's template as VOICE.md describes. Edit only its title or body, when asked. Merge a PR only on an explicit ask in my message naming the method, squash or a merge commit ("/keel-merge squash", "merge #123 with a merge commit"), one PR per ask: the one it names, else the current branch's open PR, once its checks pass, through `/keel-merge`; never `--admin`, `--auto` or deleting the branch. Never close, approve or retarget a PR, or change its base, labels, reviewers or assignees.
 - Every other git state change is mine: reset, checkout or switch beyond what `EnterWorktree` does, stash, branch deletion, tag, config, and any other `gh` command that modifies something.
   Never route around this with `bash -c`, scripts, aliases or `gh api`.
 

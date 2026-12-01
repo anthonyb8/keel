@@ -247,9 +247,9 @@ def missing_verdicts(run, directory):
     tree = head_tree(directory)
     v = run["status"].get("verifier") or {}
     if v.get("verdict") != "pass":
-        return "a passing verifier (/verify)"
+        return "a passing verifier (/keel-verify)"
     if v.get("tree") != tree:
-        return f"a passing verifier on this code: the last one passed tree {v.get('tree', '?')[:12]}, HEAD is now {tree[:12]} (/verify again)"
+        return f"a passing verifier on this code: the last one passed tree {v.get('tree', '?')[:12]}, HEAD is now {tree[:12]} (/keel-verify again)"
     return None
 
 

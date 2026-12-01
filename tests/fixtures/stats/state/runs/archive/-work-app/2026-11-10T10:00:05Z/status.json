@@ -47,7 +47,7 @@
    "attempts": []
   },
   {
-   "title": "Audit the fix with `/audit-code`.",
+   "title": "Audit the fix with `/keel-audit-code`.",
    "state": "done",
    "reason": null,
    "skip_code": null,
@@ -67,7 +67,7 @@
    "attempts": []
   },
   {
-   "title": "Stop ready for `/ship`.",
+   "title": "Stop ready for `/keel-ship`.",
    "state": "done",
    "reason": null,
    "skip_code": null,
