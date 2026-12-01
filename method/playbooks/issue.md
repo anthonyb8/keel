@@ -11,7 +11,7 @@ When the conversation already holds a step's output for this issue, start after 
 3. Open its tree with `EnterWorktree name=<branchName>`, unless the session is already in a tree on that branch, and name the session `ABC-123 short slug`.
 4. Audit it with `/keel-audit-issue` and stop for the answers to its open decisions **(stop)**.
 5. Mock up a UI change with `/keel-mockup` and stop for approval of the design **(stop)**; skip it when the issue changes no UI.
-6. Build it with `/keel-implement`.
+6. Build it with `/keel-implement` in a fresh `keel-agent`, briefed as the skill's step 0 says.
 7. Audit the code with `/keel-audit-code` in a fresh `keel-agent` that did not write it.
 8. Write its tests with `/keel-write-tests`.
 9. Audit the tests with `/keel-audit-tests` in a fresh `keel-agent` that did not write them.
@@ -21,7 +21,7 @@ When the conversation already holds a step's output for this issue, start after 
 
 Inside a project build, run by the `project` playbook, step 3 is already done in the project's tree, step 4 is already done when the issue's comments hold its answered audit decisions, and step 12 runs `/keel-ship commit` instead of stopping, or `/keel-ship pr` for the project's last issue, with a PR titled for the project whose body names every issue the branch built.
 
-Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does.
+Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel-verify` says.
 
 ## Reply
 

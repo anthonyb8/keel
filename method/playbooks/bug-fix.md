@@ -12,7 +12,7 @@ Fix a bug at its root, proven by a reproduction that fails before the fix and pa
 6. Make the repro the committed regression test, through `/keel-write-tests` and `/keel-e2e`.
 7. Stop ready for `/keel-ship`: with an issue ID, the issue playbook's state handling applies; without one, offer `/keel-spec` **(stop)**.
 
-Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does.
+Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel-verify` says.
 
 ## Reply
 

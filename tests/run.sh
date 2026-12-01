@@ -493,6 +493,21 @@ echo feature/g >"$T/keelpacks/acme/protected"
 eq "git-guard asks keel, not harness, for the protected list" "deny" "$(KEEL_PACKS="$T/keelpacks" guard "$G" "git merge develop")"
 rm "$PACK/protected"
 
+section "help"
+# --help on a command, or a command that needs a verb called bare, prints that
+# command's usage from keel's header and exits 0, doing nothing else.
+# e2e and sweep would otherwise run a container or a sweep, and merge a merge.
+for c in "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
+  # shellcheck disable=SC2086 # each case is its own words
+  res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
+  word=${c%% *}
+  eq "\`keel $c\` prints only that command's usage and exits 0" "exit 0|keel $word|" \
+    "$(tail -1 <<<"$res")|$(head -1 <<<"$res" | awk '{print $1, $2}')|$(awk -v w="$word" '/^  keel / && $2 != w' <<<"$res")"
+done
+check "and the linear help lists its verbs" grep -q 'comment <ID> --body <file>' <<<"$("$K" linear --help)"
+eq "a help call is logged with exit 0" '["stack --help",0]' "$("$K" stack --help >/dev/null; tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .exit]')"
+refute "a verb still has to be a real one" "$K" stack bogus
+
 section "linear"
 # A stub Linear on a local port, which logs each request body and answers only
 # the stub key. ACME's pack names its team; OTHER gets team and key from the map.
@@ -693,10 +708,12 @@ eq "status follows docs/status.md version 1" "true" "$(st '.[0] | (["version","t
   and .version == 1
   and (.tree|type) == "string" and (.branch|type) == "string" and (.playbook|type) == "string"
   and (.goal|type) == "string" and (.state|IN("active","paused","done","stopped","failed"))
-  and (.steps|type) == "array" and all(.steps[]; (.title|type) == "string" and (.state|IN("pending","doing","done","skipped")) and has("reason") and has("skip_code") and .skip_code == null and .attempts == [])
+  and (.steps|type) == "array" and all(.steps[]; (.title|type) == "string" and (.state|IN("pending","doing","done","skipped")) and has("reason") and has("skip_code") and .skip_code == null and (.attempts|type) == "array")
   and (.current == null or (.current|type) == "number")
   and all(.started_at, .updated_at; test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.stale|type) == "boolean"
   and .attention == 0 and .done_check == null and .contract_hash == null and .verifier == null and .gate == null')"
+eq "start opens step 1 as current, with one open attempt and none on the other steps" '[1,"doing",[null],[0,0]]' \
+  "$(st '.[0] | [.current, .steps[0].state, [.steps[0].attempts[].ended_at], [.steps[1:][].attempts | length]]')"
 refute "a second run in the same tree is refused" in_r1 run start --playbook issue --goal g --steps "$T/steps.md"
 in_r1 run step 1 doing
 eq "a step being worked on is the current one" "1 doing" "$(st '.[0] | "\(.current) \(.steps[0].state)"')"
@@ -1053,6 +1070,21 @@ check "a failing verdict fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/nu
 eq "the history keeps the pass before it, with no run fields outside a run" "pass null null null|fail null null null" \
   "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)][-2:] | map("\(.verdict) \(.run_started_at) \(.playbook) \(.step)") | join("|")' "$VH")"
 check "and shows the findings" grep -q "the parser drops the last row" <<<"$(vd)"
+# Failed rounds are counted per branch since its last pass, so /keel-verify knows when to stop.
+eq "each verdict records the branch its tree was on" "$(git -C "$GR" branch --show-current)" "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)] | last | .branch' "$VH")"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nfirst'
+check "a fail after a pass is the branch's first failed round" grep -q "failed round 1 of 3" <<<"$(vd)"
+verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nsecond'
+echo '{"path": "cut off' >>"$VH"
+check "a history line that does not parse leaves the count alone" grep -q "failed round 2 of 3" <<<"$(vd)"
+sed -i '$d' "$VH"
+verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nthird'
+check "the third says to stop and put the findings to the user" grep -q "failed round 3 of 3 on .*: stop and put the open findings to the user" <<<"$(vd)"
+check "and keel verdict still fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+verifier_says $'VERDICT: fail\nCATEGORY: suite\nagain'
+check "a pass starts the count again" grep -q "failed round 1 of 3" <<<"$(vd)"
 jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 check "outside a run too, only a keel-verifier's verdict is recorded" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
 NV="$T/work/acme/never-verified"
@@ -1219,7 +1251,7 @@ eq "with no number it takes the current branch's PR" "current pr merge 12 --squa
 mreset
 touch "$T/gh/nopr"
 asks "with no number and no PR for the branch, it asks" "no PR for the current branch: name one" squash
-for bad in "" "rebase 12" "12" "squash x" "squash 12 13"; do
+for bad in "rebase 12" "12" "squash x" "squash 12 13"; do
   mreset
   # shellcheck disable=SC2086 # each case is its own words
   eq "\`keel merge $bad\` is a usage error, merging nothing" "1" "$(cd "$MR" && "$K" merge $bad >/dev/null 2>&1; echo $?)$(test -e "$T/gh/merge-calls" && echo " merged")"
@@ -1307,7 +1339,7 @@ eq "a merge that broke logs exit 1 with its error" '[1,true]' "$(ev '[.exit, (.r
 mreset
 (cd "$MR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null && "$K" run step 2 doing)
 eq "keel run logs each call with its arguments, flags included, and the run's step after it" \
-  '[["run start",["start","--playbook","issue","--goal","g","--steps","'"$T"'/steps.md"],0,"issue",null],["run step",["step","2","doing"],0,"issue",2]]' \
+  '[["run start",["start","--playbook","issue","--goal","g","--steps","'"$T"'/steps.md"],0,"issue",1],["run step",["step","2","doing"],0,"issue",2]]' \
   "$(tail -2 "$EV" | jq -sc 'map([.cmd, .args, .exit, .playbook, .step])')"
 km squash 12 >/dev/null
 eq "inside a run it records the run's playbook and step" '["issue",2]' "$(ev '[.playbook, .step]')"
@@ -1475,10 +1507,11 @@ eq "a skill's tokens split by kind across its session and subagents, with a turn
 eq "a verifier's tokens by kind and turns are /keel-verify's, in subagents" \
   '[{"cache_read":0,"cache_write":0,"input":0,"output":5000},{"session":0,"subagents":2}]' \
   "$(skill keel-verify '[.tokens_by_kind, .turns]')"
-eq "a step naming no skill counts as the playbook's step, with going back to it a rerun" '[145,4,1,2]' \
+# The run starts on step 1, so the call between the start and `step 1 doing` is step 1's too.
+eq "a step naming no skill counts as the playbook's step, with going back to it a rerun" '[150,5,1,2]' \
   "$(skill "bug-fix step 1" '[.agent_s, .calls, .reruns, .runs]')"
-# m2's second line falls after its own `step 1 doing`, so a lost dedup shows in step 1, not the router.
-eq "a message split over two lines counts its tokens once" "440" "$(skill "bug-fix step 1" '.tokens.session')"
+# m2's two lines both fall in step 1, so a lost dedup shows as 660, not 550.
+eq "a message split over two lines counts its tokens once" "550" "$(skill "bug-fix step 1" '.tokens.session')"
 eq "a run's step carries its own tokens and turns, its subagents' included" \
   '[{"session":440,"subagents":1000},{"cache_read":660,"cache_write":228,"input":112,"output":440},{"session":4,"subagents":1}]' \
   "$(jq -cS '.playbooks[0].steps[4] | [.tokens, .tokens_by_kind, .turns]' <<<"$out")"
@@ -1601,6 +1634,10 @@ with open(sys.argv[1], "w") as f:
 EOF
 out=$(ks --json --repo inv)
 skill() { jq -cS --arg n "$1" ".skills[] | select(.name == \$n) | $2" <<<"$out"; }
+# The run starts, then step 4 closes with --next at 30s: the 10s and one turn between are step 1's.
+eq "a run's start opens step 1, so its opening work is step 1's and the router counts the run alone" \
+  '[["issue step 1",1,10,{"session":1,"subagents":0}],["router",1,0,{"session":0,"subagents":0}]]' \
+  "$(jq -c '[.skills[] | select(.name == "router" or .name == "issue step 1") | [.name, .runs, .agent_s, .turns]]' <<<"$out")"
 eq "a skill you type is one run, even when the agent then loads it, holding the work until its run starts" \
   '[21,["typed"],{"agent":0,"typed":1},1]' "$(skill keel-pickup '[.agent_s, .how, .invoked, .runs]')"
 eq "and the run it starts says /keel-pickup started it" '{"keel-pickup":1}' "$(jq -cS '.playbooks[] | select(.name == "issue") | .started_by' <<<"$out")"
