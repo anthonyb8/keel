@@ -89,7 +89,7 @@ rails/       bin/keel, settings.json and its hooks, lib/ (git-guard.py, sockrela
 method/      router.md, playbooks/, skills/ and agents/keel-agent.md, linked into ~/.keel
 trust/       the contract, its hooks and skills
 learning/    skills/keel-reflect, eval.sh, evals/<playbook>/ and their results
-templates/   issue and project templates, for keel template, and you/, the starter ~/.keel/you
+templates/   feature, bug and project templates, for keel template, and you/, the starter ~/.keel/you
 docs/        status.md, the run schema; how each part works
 tests/       run.sh for the logic, against a throwaway HOME
 ```
