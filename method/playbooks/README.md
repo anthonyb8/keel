@@ -8,7 +8,8 @@ The router reads this index to match a task, then reads only the matched playboo
 | [project](project.md) | a Linear project whose issues to build in order on one branch, such as `/keel-pickup "Project name"` |
 | [bug-fix](bug-fix.md) | something broken to fix, reported in words, a stack trace or a failing check, with or without an issue |
 | [investigation](investigation.md) | a question to answer about the code, its history or a choice between options, with nothing to change yet |
-| [babysit-pr](babysit-pr.md) | an open pull request to get green or merge-ready, such as "get #123 green" or "answer the review on #123" |
+| [babysit-pr](babysit-pr.md) | your own open pull request to get green or merge-ready, such as "get #123 green" or "answer the review on #123" |
+| [review-pr](review-pr.md) | someone else's pull request to review, such as "review #123" or `/keel-review 123` |
 | [pause](pause.md) | stopping mid-task so another session can resume, such as "pause here" or a treetop handoff request |
 | [autonomous-run](autonomous-run.md) | work the user wants done unattended, such as "do this overnight" or "run this on your own and open a draft PR" |
 | [pickup](pickup.md) | resuming another session's work in this tree, such as "pick up where the last session stopped" |

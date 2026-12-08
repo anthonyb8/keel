@@ -32,6 +32,7 @@ A run contract I approved is my ask for exactly what its grants cover, and for n
 - Before a push, run `/keel-verify`: a fresh verifier that runs the change. Push only once `keel verdict` passes, unless I skip it for that push or the push changes only descriptive docs; say so either way.
 - Push only a feature branch, to its own name: `git push -u origin HEAD:<branch>`. Never force-push, push to a protected branch, or delete a remote branch.
 - Open a PR only into the base, filled from the project's template as VOICE.md describes. Edit only its title or body, when asked. Merge a PR only on an explicit ask in my message naming the method, squash or a merge commit ("/keel-merge squash", "merge #123 with a merge commit"), one PR per ask: the one it names, else the current branch's open PR, once its checks pass, through `/keel-merge`; never `--admin`, `--auto` or deleting the branch. Never close, approve or retarget a PR, or change its base, labels, reviewers or assignees.
+  Post a review on someone else's PR only through `keel review post`, as `COMMENT` or `REQUEST_CHANGES`, on an explicit "post it" in my message, one review per ask; a run contract never covers it.
 - Every other git state change is mine: reset, checkout or switch beyond what `EnterWorktree` does, stash, branch deletion, tag, config, and any other `gh` command that modifies something.
   Never route around this with `bash -c`, scripts, aliases or `gh api`.
 

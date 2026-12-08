@@ -56,6 +56,12 @@
 #   keel merge <squash|commit> [n]
 #                             merge PR n, else the current branch's, with that method once it is
 #                             ready and GitHub allows it; else exit 2 and why
+#   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
+#                             print its path; a tree already holding it moves to the PR's current head;
+#                             a PR from a fork exits 2
+#   keel review post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>
+#                             post one review on PR n at that head, with the inline comments in the
+#                             JSON file; never an approval; else exit 2 and why
 #   keel reflect triage [session] < findings.json
 #                             /keel-reflect's twice rule and level order: accepted, held and rejected
 #   keel eval <playbook> [--variant <keel checkout>] [-n <runs>]
@@ -1988,6 +1994,108 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
   esac
 }
 
+# Someone else's PR is run in a pool tree of its own, never in the user's
+# checkout, and on no local branch: the tree is held as keel:review-<n> and
+# detached on the commit GitHub holds as the PR's head. That commit is fetched
+# into refs/remotes/origin/pull/<n>/head, so sweep sees it as already on a
+# remote and returns the tree like any other once it holds nothing new. A fork
+# PR's code is never checked out here, since nothing vouches for it.
+review_tree() { # review_tree <PR number>
+  local n top pr base path sha fresh=0
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || die "usage: keel review tree <PR number>"
+  n="$1"
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $PWD"
+  pr=$(gh pr view "$n" --json number,isCrossRepository,headRefOid,headRepositoryOwner,headRepository) ||
+    die "gh could not read PR #$n"
+  if [[ "$(jq -r .isCrossRepository <<<"$pr")" == true ]]; then
+    EVENT_REASON="PR #$n is from a fork"
+    echo "keel: PR #$n is from a fork, $(jq -r '"\(.headRepositoryOwner.login // "?")/\(.headRepository.name // "?")"' <<<"$pr"): its code is not checked out or run here; review it from \`gh pr diff $n\` alone" >&2
+    exit 2
+  fi
+
+  path=$( (cd "$top" && treehouse status --json) |
+    jq -r --arg h "keel:review-$n" '[.[] | select(.status == "leased" and .lease_holder == $h)][0].path // empty')
+  if [[ -z "$path" ]]; then
+    base=$(base_for "$top")
+    local args=(get --lease --lease-holder "keel:review-$n")
+    [[ -n "$base" ]] && args+=(--base "$base")
+    path=$(cd "$top" && treehouse "${args[@]}") || die "lease failed (pool exhausted? treehouse status)"
+    fresh=1
+  fi
+
+  # A fresh lease that cannot reach the PR's head goes back, or the tree stays
+  # held by nothing.
+  if ! git -C "$path" fetch --quiet origin "+refs/pull/$n/head:refs/remotes/origin/pull/$n/head" >&2 ||
+    ! git -C "$path" switch --quiet --detach "refs/remotes/origin/pull/$n/head" >&2; then
+    if ((fresh)); then treehouse return "$path" >&2 || true; fi
+    die "could not put $path on PR #$n's head; uncommitted files in a reused tree can block the move (git -C $path status)"
+  fi
+  sha=$(git -C "$path" rev-parse HEAD)
+  [[ "$sha" == "$(jq -r .headRefOid <<<"$pr")" ]] ||
+    echo "keel: the PR's head moved while the tree was set up: it holds $sha, gh said $(jq -r .headRefOid <<<"$pr")" >&2
+  # treehouse provisioned the tree for the base it was cut from; the PR may
+  # change what provisioning installs, such as the lockfile.
+  provision "$path" >&2 || echo "keel: provisioning $path failed; check the tree before trusting it" >&2
+  echo "PR #$n at $sha in $path" >&2
+  echo "$path"
+}
+
+review_refuse() { # review_refuse <reason> [facts json]: posts nothing
+  EVENT_REASON="$1"
+  jq -n --arg r "$1" --argjson f "${2:-"{}"}" '{result: "refused", reason: $r} + $f'
+  exit 2
+}
+
+# Posts one review on someone else's PR, in the user's name, only as a COMMENT
+# or REQUEST_CHANGES: approving stays the user's, on GitHub. It posts at the
+# head the draft was written against, so a push since then refuses rather than
+# lands comments on lines that have moved.
+review_post() { # review_post <n> --event <COMMENT|REQUEST_CHANGES> --body <file> [--comments <file>] --head <sha>
+  local usage="usage: keel review post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>"
+  local n="" event="" body="" comments="" head="" pr state now payload out
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || die "$usage"
+  n="$1"
+  shift
+  while (($#)); do
+    [[ $# -ge 2 ]] || die "$usage"
+    case "$1" in
+    --event) event="$2" ;;
+    --body) body="$2" ;;
+    --comments) comments="$2" ;;
+    --head) head="$2" ;;
+    *) die "$usage" ;;
+    esac
+    shift 2
+  done
+  [[ -n "$event" && -n "$body" && -n "$head" ]] || die "$usage"
+  case "$event" in
+  COMMENT | REQUEST_CHANGES) ;;
+  APPROVE) review_refuse "keel never approves a PR: approving is the user's, on GitHub" "$(jq -nc --arg e "$event" '{event: $e}')" ;;
+  *) review_refuse "the event must be COMMENT or REQUEST_CHANGES" "$(jq -nc --arg e "$event" '{event: $e}')" ;;
+  esac
+  [[ -s "$body" ]] || die "no review body in $body"
+  if [[ -n "$comments" ]]; then
+    jq -e 'type == "array" and all(.[]; type == "object" and (.path | type) == "string" and (.line | type) == "number"
+      and (.body | type) == "string" and ((.side // "RIGHT") | . == "LEFT" or . == "RIGHT"))' "$comments" >/dev/null 2>&1 ||
+      die "$comments must be a JSON array of {path, line, body, side?}, side LEFT or RIGHT"
+  fi
+
+  pr=$(gh pr view "$n" --json number,url,state,headRefOid) || die "gh could not read PR #$n"
+  state=$(jq -r .state <<<"$pr")
+  now=$(jq -r .headRefOid <<<"$pr")
+  [[ "$state" == OPEN ]] || review_refuse "the PR is $(tr '[:upper:]' '[:lower:]' <<<"$state")" "$(jq -c '{pr: .number, url, state}' <<<"$pr")"
+  [[ "$now" == "$head" ]] ||
+    review_refuse "the head moved since the draft: review the new head first" "$(jq -c --arg d "$head" '{pr: .number, url, drafted_at: $d, head: .headRefOid}' <<<"$pr")"
+
+  payload=$(jq -n --arg c "$head" --arg e "$event" --rawfile b "$body" --slurpfile cs "${comments:-/dev/null}" \
+    '{commit_id: $c, event: $e, body: $b, comments: [($cs[0] // [])[] | {path, line, side: (.side // "RIGHT"), body}]}')
+  out=$(gh api --method POST "repos/{owner}/{repo}/pulls/$n/reviews" --input - <<<"$payload" 2>&1) ||
+    die "gh could not post the review: $out"
+  jq -n --argjson r "$out" --argjson p "$pr" --arg e "$event" --argjson k "$(jq '.comments | length' <<<"$payload")" \
+    '{result: "posted", pr: $p.number, event: $e, head: $p.headRefOid, comments: $k, review: $r.id, url: ($r.html_url // $p.url)}' ||
+    die "gh posted the review but its reply was not JSON: $out"
+}
+
 # `keel dash` writes keel stats, and the text of each skill they name, into
 # one self-contained page and opens it, leaving nothing running. Every < in
 # the data is escaped, so no text from a run or a skill can end the script
@@ -2093,8 +2201,8 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use pack base protected provision sweep linear template run status dash verdict verify-brief issue ship merge reflect stack e2e "
-NEEDS_VERB=" run linear stack ship issue merge reflect "
+HELPED=" init version update rollback use pack base protected provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
+NEEDS_VERB=" run linear stack ship issue merge review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
   event_start "$cmd --help" "$@"
@@ -2125,6 +2233,14 @@ verify-brief)
   verify_brief
   ;;
 merge) merge_pr "$@" ;;
+review)
+  event_start "review${1:+ $1}" "$@"
+  case "${1:-}" in
+  tree) shift && review_tree "$@" ;;
+  post) shift && review_post "$@" ;;
+  *) die "usage: keel review tree <n> | post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>" ;;
+  esac
+  ;;
 ship) ship_cmd "$@" ;;
 issue) issue_cmd "$@" ;;
 reflect) reflect "$@" ;;

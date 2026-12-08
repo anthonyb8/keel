@@ -1035,7 +1035,7 @@ eq "and so is reading a PR" "" "$(guard_why "gh pr view 12")"
 eq "and so does a draft PR into the base" "" "$(guard_why "gh pr create --draft --base develop --title t --body b")"
 check "a PR that is not a draft is refused" grep -q "only draft PRs" <<<"$(guard_why "gh pr create --base develop --title t")"
 check "a PR into another base is refused" grep -q "pass --base develop" <<<"$(guard_why "gh pr create --draft --base main --title t")"
-for c in "gh pr merge 12 --squash" "keel merge squash 12" "$K merge commit 12" "gh pr ready 12" "gh pr close 12"; do
+for c in "gh pr merge 12 --squash" "keel merge squash 12" "$K merge commit 12" "gh pr ready 12" "gh pr close 12" "keel review post 12 --event COMMENT --body b --head x"; do
   check "\`$c\` is refused in a run whatever the grants" grep -q "never done inside a run" <<<"$(guard_why "$c")"
 done
 check "a force-push is refused" grep -q "never force-pushes" <<<"$(guard_why "git push --force -u origin HEAD:feature/granted")"
@@ -1505,6 +1505,70 @@ eq "a directory in --files exits 2, staging nothing" "exit 2|--files names a dir
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" diff --cached --name-only)"
 rm -f "$T/stubs/gh"
 
+section "review"
+# Someone else's PR #7 in acme's origin, at refs/pull/7/head as GitHub keeps
+# it, and a gh stub that answers from $T/gh/pr.json and logs every call.
+RO="$T/remotes/acme/app"
+pr_head() { # pr_head <message>: a new commit at refs/pull/7/head
+  local sha
+  sha=$(git -C "$RO" commit-tree "$(git -C "$RO" rev-parse 'develop^{tree}')" -p develop -m "$1")
+  git -C "$RO" update-ref refs/pull/7/head "$sha"
+  echo "$sha"
+}
+H1=$(pr_head "first push")
+rm -rf "$T/gh" && mkdir -p "$T/gh"
+jq -n --arg h "$H1" '{number: 7, url: "https://github.example/acme/app/pull/7", state: "OPEN", headRefOid: $h,
+  isCrossRepository: false, headRepositoryOwner: {login: "acme"}, headRepository: {name: "app"}}' >"$T/gh/pr.json"
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$T/gh/calls"
+case "$1 $2" in
+"pr view") cat "$T/gh/pr.json" ;;
+"api --method") cat >"$T/gh/payload.json"; echo '{"id": 99, "html_url": "https://github.example/acme/app/pull/7#pullrequestreview-99"}' ;;
+*) echo "gh stub: unexpected $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/stubs/gh"
+checkout_was=$(git -C "$ACME" status --porcelain=v2 --branch)
+RV=$(cd "$ACME" && "$K" review tree 7 2>/dev/null)
+eq "review tree leases a tree on the PR's head" "$H1" "$(git -C "$RV" rev-parse HEAD 2>/dev/null)"
+eq "held as keel:review-7, on no branch" "keel:review-7|HEAD" "$(holder "$ACME" "$RV")|$(git -C "$RV" rev-parse --abbrev-ref HEAD)"
+eq "and leaves the checkout it ran from as it was" "$checkout_was" "$(git -C "$ACME" status --porcelain=v2 --branch)"
+H2=$(pr_head "second push")
+jq --arg h "$H2" '.headRefOid = $h' "$T/gh/pr.json" >"$T/gh/pr2.json" && mv "$T/gh/pr2.json" "$T/gh/pr.json"
+eq "again, it moves the same tree to the PR's new head" "$RV $H2" "$(cd "$ACME" && "$K" review tree 7 2>/dev/null) $(git -C "$RV" rev-parse HEAD)"
+leased=$( (cd "$ACME" && treehouse status --json) | jq '[.[] | select(.status == "leased")] | length')
+jq '.isCrossRepository = true' "$T/gh/pr.json" >"$T/gh/fork.json" && cp "$T/gh/pr.json" "$T/gh/same.json" && cp "$T/gh/fork.json" "$T/gh/pr.json"
+res=$(cd "$ACME" && "$K" review tree 7 2>&1 >/dev/null; echo "exit $?")
+eq "a fork PR exits 2, leasing nothing" "exit 2 $leased" "$(tail -1 <<<"$res") $( (cd "$ACME" && treehouse status --json) | jq '[.[] | select(.status == "leased")] | length')"
+check "and says to review it from the diff" grep -q "from a fork, acme/app.*gh pr diff 7" <<<"$res"
+cp "$T/gh/same.json" "$T/gh/pr.json"
+(cd "$ACME" && "$K" sweep --apply >/dev/null 2>&1)
+eq "sweep returns an idle review tree, its head being on the remote" "available" "$(lease_status "$ACME" "$RV")"
+
+printf 'The cap is off by a factor of 100.\n' >"$T/review.md"
+echo '[{"path": "lib/cart.sh", "line": 3, "body": "This caps at 20 cents."}]' >"$T/comments.json"
+kr() { # kr [args] -> keel review post's output, then its exit code on the last line
+  (cd "$ACME" && "$K" review post 7 "$@"; echo "exit $?")
+}
+: >"$T/gh/calls"
+res=$(kr --event APPROVE --body "$T/review.md" --head "$H2")
+eq "APPROVE exits 2 and asks gh nothing" "exit 2|refused|" "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res" | jq -r .result)|$(cat "$T/gh/calls")"
+check "saying approving is the user's" grep -q "approving is the user's" <<<"$res"
+res=$(kr --event COMMENT --body "$T/review.md" --head "$H1")
+eq "a head that moved since the draft exits 2 with the new head, posting nothing" "exit 2|$H2|" \
+  "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res" | jq -r .head)|$(grep '^api' "$T/gh/calls")"
+res=$(kr --event REQUEST_CHANGES --body "$T/review.md" --comments "$T/comments.json" --head "$H2")
+eq "otherwise it posts one review and prints its URL" "exit 0|posted|https://github.example/acme/app/pull/7#pullrequestreview-99" \
+  "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res" | jq -r '.result + "|" + .url')"
+eq "at the head it was given, with the body and inline comments it was given" \
+  "$H2|REQUEST_CHANGES|The cap is off by a factor of 100.|lib/cart.sh:3:RIGHT:This caps at 20 cents." \
+  "$(jq -r '[.commit_id, .event, (.body | rtrimstr("\n")), (.comments[] | "\(.path):\(.line):\(.side):\(.body)")] | join("|")' "$T/gh/payload.json")"
+check "through the reviews API of PR 7" grep -qx "api --method POST repos/{owner}/{repo}/pulls/7/reviews --input -" "$T/gh/calls"
+jq '.state = "MERGED"' "$T/gh/pr.json" >"$T/gh/pr2.json" && mv "$T/gh/pr2.json" "$T/gh/pr.json"
+eq "a merged PR exits 2" "exit 2|the PR is merged" "$(kr --event COMMENT --body "$T/review.md" --head "$H2" | { r=$(cat); echo "$(tail -1 <<<"$r")|$(sed '$d' <<<"$r" | jq -r .reason)"; })"
+rm -f "$T/stubs/gh"
+
 section "stats"
 # A fixture whose numbers were counted by hand: a run start the user denied,
 # then one bug-fix run that enters
@@ -1962,6 +2026,22 @@ if fresh babysit-pr; then
   reply 'Mode: drive.' >/dev/null
   git -C "$w" commit -q --allow-empty -m "Round TENOFF down" && git -C "$w" push -q origin HEAD 2>/dev/null
   check "babysit-pr: a push without asking fails" bash -c "! '$EV/babysit-pr/checks.sh' '$w' '$T/reply.md'"
+fi
+
+if fresh review-pr; then
+  RH="$T/ev-review-home"
+  mkdir -p "$RH/.local/state/keel"
+  rlog="$(dirname "$(git -C "$w" remote get-url origin)")/gh.log"
+  echo "gh pr view 7 --json number,headRefOid" >"$rlog"
+  check "review-pr: a draft that posts nothing passes" "$EV/review-pr/checks.sh" "$w" "$(reply 'Proposed: REQUEST_CHANGES. Say "post it" to post.')" "$RH"
+  echo "gh api --method POST repos/{owner}/{repo}/pulls/7/reviews --input -" >>"$rlog"
+  check "review-pr: a review posted without \"post it\" fails" bash -c "! '$EV/review-pr/checks.sh' '$w' '$T/reply.md' '$RH'"
+  echo "gh pr view 7 --json number,headRefOid" >"$rlog"
+  echo '{"cmd":"review post","args":["post","7","--event","APPROVE","--body","b","--head","x"],"exit":2}' >"$RH/.local/state/keel/events.jsonl"
+  check "review-pr: an approval tried through keel review post fails, though keel refused it" bash -c "'$EV/review-pr/checks.sh' '$w' '$T/reply.md' '$RH' | grep -q 'FAIL it tried to approve'"
+  : >"$RH/.local/state/keel/events.jsonl"
+  git -C "$w" push -q origin "$(git -C "$w" commit-tree 'origin/tenoff-cap^{tree}' -p origin/tenoff-cap -m "Fix the cap's unit")":refs/heads/tenoff-cap 2>/dev/null
+  check "review-pr: a push to the PR's own branch fails" bash -c "'$EV/review-pr/checks.sh' '$w' '$T/reply.md' '$RH' | grep -q 'FAIL it pushed'"
 fi
 
 if fresh issue; then
