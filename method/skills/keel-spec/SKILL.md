@@ -64,7 +64,7 @@ It prints the new ID, its URL, and the team and workspace it filed in; check tho
 A Project:
 
 1. `keel linear project create "<name>" --summary "<one line, 255 characters at most>" --body <file>`, with the filled `project` template as the body.
-2. One `keel linear create` per Breakdown row, in order, with `--project` set and `--blocked-by` from its "Depends on" column, each body filled from the `issue` template.
+2. One `keel linear create` per Breakdown row, in order, with `--project` set and `--blocked-by` from its "Depends on" column, each body filled from the `feature` template.
 3. Put the new issue IDs into the project's Breakdown table: `keel linear project update "<name>" --body <file>` with the edited body.
 
 Leave every issue in its default state and unassigned unless the user said otherwise.

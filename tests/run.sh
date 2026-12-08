@@ -262,6 +262,9 @@ eq "no name lists the core's templates and the pack's, once each" "$(printf 'bug
 refute "an unknown template fails" "$K" template nope "$ACME"
 refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/feature "$ACME"
 rm -r "$PACK/templates"
+named=$(grep -rhoE 'keel template [a-z0-9-]+|`[a-z0-9-]+` template' "$ROOT/method" "$ROOT/rules" "$ROOT/templates" "$ROOT/README.md" |
+  sed -E 's/keel template //; s/`([^`]*)` template/\1/' | sort -u)
+eq "every template the method and rules name exists" "" "$(for n in $named; do [[ -f "$ROOT/templates/$n.md" ]] || echo "$n"; done)"
 
 section "context hook"
 out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)

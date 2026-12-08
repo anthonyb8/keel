@@ -34,7 +34,7 @@ Trace each thing the issue changes through them end to end, and record with `pat
 ## 3. Check it against its template
 
 `keel template feature`, or `keel template bug` for a bug, prints the shape the issue should have.
-Note every heading the issue leaves empty or unsupported, especially Outcome, Out of scope and Acceptance: an acceptance check that is not something a user does and sees cannot become the end-to-end test.
+Note every heading the issue leaves empty or unsupported, especially Outcome, Out of scope and Acceptance, or Symptom, Repro and Acceptance for a bug: an acceptance check that is not something a user does and sees cannot become the end-to-end test.
 
 ## 4. Find the open decisions
 
