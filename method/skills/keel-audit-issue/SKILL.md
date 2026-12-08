@@ -31,9 +31,9 @@ Trace each thing the issue changes through them end to end, and record with `pat
 - **Compatibility:** does a changed column, response or signature break a caller, and can the change ship without one release breaking the other?
 - **Tests that own it:** which existing tests cover the area, and which layer a new test belongs in, per the repository's testing policy.
 
-## 3. Check it against the issue template
+## 3. Check it against its template
 
-`keel template issue` prints the shape the issue should have.
+`keel template feature`, or `keel template bug` for a bug, prints the shape the issue should have.
 Note every heading the issue leaves empty or unsupported, especially Outcome, Out of scope and Acceptance: an acceptance check that is not something a user does and sees cannot become the end-to-end test.
 
 ## 4. Find the open decisions

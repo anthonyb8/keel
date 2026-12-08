@@ -14,17 +14,19 @@ Nothing is created until the user says yes to the draft.
 - Team: `keel linear team`, from the repository's pack or `~/.config/keel/linear`, such as `END`. When it fails, show its message: the fix is a line in `~/.config/keel/linear`, which is the user's to add.
 - Base: `keel base`, else the repository's default branch, `git symbolic-ref --short refs/remotes/origin/HEAD` without its `origin/`.
 
-## 2. Size it
+## 2. Kind and size it
 
-- Fits in one PR into the base: an **issue**.
-- Ships value on its own but needs more than one PR: a **Project**, with one issue per commit, built in order on one branch by `/keel-pickup` on the project.
+- Something broken, whether or not its cause is known: a **bug** issue, which `/keel-pickup` builds through the bug-fix playbook.
+- New or changed behaviour that fits in one PR into the base: a **feature** issue.
+- New or changed behaviour that ships value on its own but needs more than one PR: a **Project**, with one feature issue per commit, built in order on one branch by `/keel-pickup` on the project.
 
 Say which, and why, in one line.
 
 ## 3. Start from the template
 
-`keel template issue` or `keel template project`.
-Keep every heading. An empty one says why it is empty, such as "N/A - not a bug".
+`keel template bug`, `keel template feature` or `keel template project`.
+Keep every heading. An empty one says why it is empty, such as "None yet" or "N/A - one role".
+A bug issue keeps to what is observed: its Hypotheses are marked open or ruled out, never written up as the fix.
 
 ## 4. Research before asking
 

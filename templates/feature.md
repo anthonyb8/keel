@@ -6,10 +6,6 @@ _Who hits this, what it costs them, and the evidence: a report, a screenshot, a 
 
 _What is true for the user once this is done, in one or two sentences._
 
-## Repro
-
-_Bugs only: numbered steps from a signed-in user, then what should happen and what happens instead. Otherwise "N/A - not a bug"._
-
 ## Scope
 
 **In:** _what this issue changes._

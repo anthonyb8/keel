@@ -12,6 +12,8 @@ Fix a bug at its root, proven by a reproduction that fails before the fix and pa
 6. Make the repro the committed regression test, through `/keel-write-tests` and `/keel-e2e`.
 7. Stop ready for `/keel-ship`: with an issue ID, the issue playbook's state handling applies; without one, offer `/keel-spec` **(stop)**.
 
+With an issue ID, as from `/keel-pickup` on a bug issue, run the issue playbook's steps 1 to 3 first, to check its state and open its tree, and its step 11 after the first real run; the issue's Repro, Evidence and Hypotheses are where step 1 and step 2 start.
+
 Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel-verify` says.
 
 ## Reply
