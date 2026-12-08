@@ -863,36 +863,58 @@ def playbooks(all_runs: list[tuple[dict[str, object], str]], steps: dict[str, di
     return out
 
 
+def one_per_verifier[R](rows: list[tuple[str | None, bool, R]]) -> list[R]:
+    """Each verifier's row, from (agent id, provisional, row) in the order written.
+
+    A verifier's stated verdict replaces its provisional fail, never the other
+    way round, and its last stated one counts, in the place it was written. A
+    row with no agent id, written before rows had one, is a verifier of its own.
+    """
+    kept: dict[str | int, tuple[int, bool, R]] = {}
+    for i, (agent, provisional, row) in enumerate(rows):
+        key = agent if agent is not None else i
+        old = kept.get(key)
+        if old is None or not provisional or old[1]:
+            kept[key] = (i, provisional, row)
+    return [row for _, _, row in sorted(kept.values(), key=lambda k: k[0])]
+
+
 def verdicts(state_dir: str, all_runs: list[tuple[dict[str, object], str]], since: str, repo: str | None) -> tuple[dict[str, Counts], dict[str, object]]:
     """Verdicts per day, and how many verified runs passed their first round.
 
     A run's verdicts come from its decisions.tsv; verdicts.jsonl adds those
     outside runs, kept since it was introduced. Fails are counted by category
     from verdicts.jsonl alone, in runs and outside them, leaving out those
-    recorded before fails had one.
+    recorded before fails had one. Each verifier counts once, at the row
+    one_per_verifier keeps.
     """
     days: dict[str, Counts] = collections.defaultdict(dict)
     first_pass = verified = 0
     rounds: collections.Counter[str] = collections.Counter()
     for _, folder in all_runs:
-        seq: list[str] = []
+        found: list[tuple[str | None, bool, tuple[str, str | None]]] = []
         try:
             with open(os.path.join(folder, "decisions.tsv"), errors="replace") as f:
                 for line in f:
                     cols = line.rstrip("\n").split("\t")
                     verdict = cols[2].split(": ", 1)[1].strip() if len(cols) > 2 and cols[2].startswith("verifier: ") else ""
                     if verdict in ("pass", "fail"):
-                        seq.append(verdict)
-                        if day := day_of(cols[0]):
-                            add(days[day], {verdict: 1})
+                        agent = m.group(1) if len(cols) > 4 and (m := re.search(r" agent (\S+)$", cols[4])) else None
+                        found.append((agent, len(cols) > 5 and cols[5] == "provisional fail", (verdict, day_of(cols[0]))))
         except OSError:
             continue
+        seq: list[str] = []
+        for verdict, day in one_per_verifier(found):
+            seq.append(verdict)
+            if day:
+                add(days[day], {verdict: 1})
         if seq:
             verified += 1
             first_pass += seq[0] == "pass"
             rounds[str(seq.index("pass") + 1 if "pass" in seq else len(seq))] += 1
     categories: Counts = {}
-    for row in read_json_lines(os.path.join(state_dir, "verdicts.jsonl")):
+    history = [(text(r.get("agent_id")), r.get("provisional") is True, r) for r in read_json_lines(os.path.join(state_dir, "verdicts.jsonl"))]
+    for row in one_per_verifier(history):
         day, verdict = day_of(row.get("at")), row.get("verdict")
         if not (day and verdict in ("pass", "fail") and in_repo(text(row.get("path")) or "", repo)):
             continue

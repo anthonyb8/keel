@@ -306,14 +306,13 @@ release_if_empty() {
 hook_subagent_stop() {
   local input agent_id cwd entry
   input=$(cat)
-  agent_id=$(jq -r .agent_id <<<"$input")
+  agent_id=$(jq -r '.agent_id // ""' <<<"$input")
   cwd=$(jq -r .cwd <<<"$input")
-  # A verifier that handed its report back has its verdict recorded already, by
-  # hook_handback: its last message holds no text, and its transcript may not
-  # hold the handback yet when this hook fires.
-  if [[ "$(jq -r '.agent_type // ""' <<<"$input")" == keel-verifier ]] &&
-    [[ "$(jq -r '.handback // ""' 2>/dev/null <"$VERDICTS_DIR/$(tree_key "$(tree_of "$cwd" 2>/dev/null)").json")" != "$agent_id" ]]; then
-    record_verdict "$cwd" "$(jq -r '.last_assistant_message // ""' <<<"$input")"
+  # This fires each time a verifier ends a turn, including a pause to wait on
+  # background work and the stop after its handback, whose last message holds
+  # no text; record_verdict keeps the verdict it states over those.
+  if [[ "$(jq -r '.agent_type // ""' <<<"$input")" == keel-verifier ]]; then
+    record_verdict "$cwd" "$(jq -r '.last_assistant_message // ""' <<<"$input")" "$agent_id"
   fi
   entry=$(pool_entry "$cwd")
   [[ -n "$entry" ]] || return 0
@@ -1508,20 +1507,30 @@ hook_handback() {
 }
 
 # Records a keel-verifier's verdict for the tree at $1, from its report: the
-# line `VERDICT: pass` or `VERDICT: fail`, its findings after it. A verifier
-# that ends without the line fails. Only the verifier's own hooks write the
-# verdict, so the session that did the work never records its own pass. It
-# goes to $VERDICTS_DIR for every tree, where `keel verdict` reads it, and
-# into the run as well when an active run holds the tree.
-record_verdict() { # record_verdict <cwd> <report> [<id of the agent that handed it back>]
-  local tree dir verdict findings code at run category=null branch
+# line `VERDICT: pass` or `VERDICT: fail`, its findings after it. Only the
+# verifier's own hooks write the verdict, so the session that did the work
+# never records its own pass. It goes to $VERDICTS_DIR for every tree, where
+# `keel verdict` reads it, and into the run as well when an active run holds
+# the tree.
+# A message without the line is a verifier pausing, or writing after its
+# verdict: the first one an agent stops on records a provisional fail, so a
+# verifier that never states a verdict still fails, and later ones record
+# nothing. A stated verdict always records, and readers of the history take
+# each agent's last stated row over its provisional one.
+record_verdict() { # record_verdict <cwd> <report> [<agent id>]
+  local tree dir verdict findings code at run category=null branch provisional=false agent="${3:-}" evidence
   tree=$(tree_of "$1" 2>/dev/null) || return 0
   code=$(git -C "$tree" rev-parse 'HEAD^{tree}' 2>/dev/null) || return 0
   branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || true)
   verdict=$(grep -oE '^VERDICT: (pass|fail)[[:space:]]*$' <<<"$2" | tail -1 | cut -d' ' -f2 | tr -d '[:space:]' || true)
   findings=$(sed -n '/^VERDICT: /,$p' <<<"$2" | tail -n +2 | grep -v '^CATEGORY: ' | head -c 4000 || true)
   if [[ -z "$verdict" ]]; then
+    if [[ -n "$agent" && -f "$STATE_DIR/verdicts.jsonl" ]] &&
+      [[ "$(jq -nR --arg a "$agent" 'any(inputs | fromjson? | objects; .agent_id == $a)' "$STATE_DIR/verdicts.jsonl")" == true ]]; then
+      return 0
+    fi
     verdict=fail
+    provisional=true
     findings="the verifier ended without a VERDICT line"
   fi
   # Why a fail failed, for keel stats to count; a missing or unknown category
@@ -1533,8 +1542,9 @@ record_verdict() { # record_verdict <cwd> <report> [<id of the agent that handed
   fi
   at=$(now)
   mkdir -p "$VERDICTS_DIR"
-  jq -n --arg v "$verdict" --arg t "$code" --arg p "$tree" --arg now "$at" --arg f "$findings" --arg h "${3:-}" \
-    '{verdict: $v, tree: $t, path: $p, at: $now, findings: $f, handback: $h}' | write_atomic "$VERDICTS_DIR/$(tree_key "$tree").json"
+  jq -n --arg v "$verdict" --arg t "$code" --arg p "$tree" --arg now "$at" --arg f "$findings" --arg a "$agent" \
+    '{verdict: $v, tree: $t, path: $p, at: $now, findings: $f, agent_id: (if $a == "" then null else $a end)}' |
+    write_atomic "$VERDICTS_DIR/$(tree_key "$tree").json"
   # The per-tree file holds only the last verdict; the history keeps every
   # one, so the rounds a change took before it passed can be counted.
   dir=$(run_dir "$tree")
@@ -1542,12 +1552,19 @@ record_verdict() { # record_verdict <cwd> <report> [<id of the agent that handed
   [[ "$(jq -r .state "$dir/status.json" 2>/dev/null)" == active ]] &&
     run=$(jq -c '{run_started_at: .started_at, playbook, step: .current}' "$dir/status.json")
   jq -cn --arg v "$verdict" --argjson c "$category" --arg t "$code" --arg p "$tree" --arg b "$branch" --arg now "$at" --argjson run "$run" \
+    --arg a "$agent" --argjson pr "$provisional" \
     '{at: $now, verdict: $v, category: $c, tree: $t, path: $p, branch: (if $b == "" then null else $b end),
+      agent_id: (if $a == "" then null else $a end), provisional: $pr,
       run_started_at: null, playbook: null, step: null} + $run' >>"$STATE_DIR/verdicts.jsonl"
   [[ "$run" != '{}' ]] || return 0
   run_update "$dir" '.verifier = {verdict: $v, tree: $t, at: $now, findings: $f}' \
     --arg v "$verdict" --arg t "$code" --arg f "$findings"
-  log_row "$dir" "verifier: $verdict" "a fresh keel-verifier ran the checks" "HEAD^{tree} ${code:0:12}" "$verdict" "$([[ "$verdict" == pass ]] || echo yes)"
+  evidence="HEAD^{tree} ${code:0:12}${agent:+ agent $agent}"
+  if [[ "$provisional" == true ]]; then
+    log_row "$dir" "verifier: fail" "a keel-verifier stopped without a VERDICT line; a verdict it states later replaces this" "$evidence" "provisional fail" ""
+  else
+    log_row "$dir" "verifier: $verdict" "a fresh keel-verifier ran the checks" "$evidence" "$verdict" "$([[ "$verdict" == pass ]] || echo yes)"
+  fi
 }
 
 # Prints the last verdict recorded for the tree holding the current
@@ -1571,11 +1588,15 @@ verdict() { # verdict [--json]
   # The failed rounds since this branch last passed, so /keel-verify knows when to stop.
   # A detached HEAD has no branch to count on; a line that does not parse is
   # skipped, as keel stats skips it, rather than zeroing the count.
+  # Each verifier is one round, at its last stated row, else its provisional
+  # one; a row with no agent_id, written before rows had one, is its own round.
   local branch rounds=0
   branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || true)
   if [[ -n "$branch" && -f "$STATE_DIR/verdicts.jsonl" ]]; then
     rounds=$(jq -nR --arg p "$tree" --arg b "$branch" '
-      [inputs | fromjson? | objects | select(.path == $p and .branch == $b)] | reverse
+      [inputs | fromjson? | objects | select(.path == $p and .branch == $b)] | to_entries
+      | group_by(if .value.agent_id then [0, .value.agent_id] else [1, .key] end)
+      | map((map(select(.value.provisional != true)) | last) // last) | sort_by(.key) | map(.value) | reverse
       | (map(.verdict == "pass") | index(true)) // length' "$STATE_DIR/verdicts.jsonl")
   fi
   if ((rounds >= 3)); then

@@ -962,8 +962,11 @@ granted() { # granted <grants> -> starts a contracted run in GR
   printf 'goal: g\ndone: test -f never\nbudget: 4h\ngrants: %s\n' "$1" >"$T/grant-contract.md"
   (cd "$GR" && "$K" run start --playbook autonomous-run --goal g --steps "$T/steps.md" --contract "$T/grant-contract.md" >/dev/null)
 }
-verifier_says() { # verifier_says <last message>
-  jq -n --arg c "$GR" --arg m "$1" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"v1",agent_type:"keel-verifier",last_assistant_message:$m}' |
+# Each call is a fresh verifier, with its own agent id, unless one is given.
+VERIFIERS=0
+verifier_says() { # verifier_says <last message> [agent id]
+  VERIFIERS=$((VERIFIERS + 1))
+  jq -n --arg c "$GR" --arg m "$1" --arg a "${2:-v$VERIFIERS}" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:$a,agent_type:"keel-verifier",last_assistant_message:$m}' |
     $K hook subagent-stop
 }
 gst() { (cd "$GR" && "$K" status --json .) | jq -rc "$1"; }
@@ -1085,6 +1088,27 @@ check "and keel verdict still fails it" bash -c "! (cd '$GR' && '$K' verdict >/d
 verifier_says $'Ran the tests.\nVERDICT: pass'
 verifier_says $'VERDICT: fail\nCATEGORY: suite\nagain'
 check "a pass starts the count again" grep -q "failed round 1 of 3" <<<"$(vd)"
+# A verifier ends a turn each time it waits on background work, and SubagentStop
+# fires each time; it counts once, by what it states.
+rows_of() { jq -s --arg a "$1" '[.[] | select(.agent_id == $a)] | length' "$VH"; }
+verifier_says $'VERDICT: pass' p1
+verifier_says "Waiting for the e2e run to finish." p2
+verifier_says "The e2e run is still going; I'll pick up when it reports." p2
+eq "a verifier's pauses before its verdict write one provisional fail between them" "1" "$(rows_of p2)"
+verifier_says $'Ran the e2e.\nVERDICT: pass' p2
+eq "and the pass it then states stands, with no failed round" "pass" "$(vd | head -1)"
+verifier_says "These two notifications are only my own wait tasks finishing." p2
+eq "a message after its verdict changes nothing and writes no row" "pass|2" "$(vd | head -1)|$(rows_of p2)"
+for _ in 1 2 3; do verifier_says "Waiting for the e2e run." p3; done
+verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nthe total is wrong' p3
+check "one verifier that pauses three times and then fails is one failed round" grep -q "failed round 1 of 3" <<<"$(vd)"
+# Two rows, so counting all rows without an agent id as one verifier shows.
+legacy=$(jq -cn --arg p "$GR" --arg b "$(git -C "$GR" branch --show-current)" '{at: "2026-11-20T00:00:00Z", verdict: "fail", category: "behaviour", tree: "x", path: $p, branch: $b}')
+printf '%s\n' "$legacy" "$legacy" >>"$VH"
+check "rows from before agent ids each count as their own round" grep -q "failed round 3 of 3" <<<"$(vd)"
+sed -i '$d' "$VH" && sed -i '$d' "$VH"
+verifier_says "Waiting for the e2e run." p4
+check "a verifier that never states a verdict still counts as a fail" grep -q "failed round 2 of 3" <<<"$(vd)"
 jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 check "outside a run too, only a keel-verifier's verdict is recorded" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
 NV="$T/work/acme/never-verified"
@@ -1096,10 +1120,11 @@ check "a tree no verifier has judged fails it" grep -q "no verifier has judged" 
 # transcript, so these are the events in that order with the transcript as it
 # stands when SubagentStop fires: written, but without the handback.
 handback() { # handback <agent type> <report>
+  VERIFIERS=$((VERIFIERS + 1))
   jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:"npm test"}}]}}' >"$T/handback.jsonl"
-  jq -n --arg c "$GR" --arg a "$1" --arg m "$2" '{hook_event_name:"PostToolUse",cwd:$c,agent_id:"v2",agent_type:$a,tool_name:"SubagentHandback",tool_input:{message:$m}}' |
+  jq -n --arg c "$GR" --arg a "$1" --arg m "$2" --arg id "h$VERIFIERS" '{hook_event_name:"PostToolUse",cwd:$c,agent_id:$id,agent_type:$a,tool_name:"SubagentHandback",tool_input:{message:$m}}' |
     $K hook handback
-  jq -n --arg c "$GR" --arg a "$1" --arg t "$T/handback.jsonl" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"v2",agent_type:$a,agent_transcript_path:$t,last_assistant_message:""}' |
+  jq -n --arg c "$GR" --arg a "$1" --arg t "$T/handback.jsonl" --arg id "h$VERIFIERS" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:$id,agent_type:$a,agent_transcript_path:$t,last_assistant_message:""}' |
     $K hook subagent-stop
 }
 handback keel-verifier $'Ran the tests.\nVERDICT: pass'
@@ -1524,6 +1549,18 @@ eq "scripts are counted from events.jsonl, with what they handed back" '[2,{"0":
 # any run that day.
 eq "and the verifier's first-pass rate from the decision logs, with fails by category from the history" \
   '{"fail_categories":{"behaviour":1,"lint":1},"first_pass":0,"rounds_to_pass":{"2":1},"verified_runs":1}' "$(jq -cS .verifier <<<"$out")"
+# A second run whose one verifier paused, leaving a provisional fail, then passed.
+paused="$SD/keel/runs/archive/-work-app/2026-11-10T12:00:00Z"
+mkdir -p "$paused"
+echo '{"playbook":"bug-fix","tree":"/work/app","state":"done","started_at":"2026-11-10T12:00:00Z","steps":[{"title":"t","state":"done"}]}' >"$paused/status.json"
+printf '%s\n' $'2026-11-10T12:01:00Z\t1\tverifier: fail\tstopped without a VERDICT line\tHEAD^{tree} ccc agent v9\tprovisional fail\t' \
+  $'2026-11-10T12:02:00Z\t1\tverifier: pass\ta fresh keel-verifier ran the checks\tHEAD^{tree} ccc agent v9\tpass\t' >"$paused/decisions.tsv"
+cp "$SD/keel/verdicts.jsonl" "$T/verdicts.before"
+printf '%s\n' '{"at":"2026-11-10T12:01:00Z","verdict":"fail","category":"unknown","tree":"ccc","path":"/work/app","agent_id":"v9","provisional":true,"run_started_at":"2026-11-10T12:00:00Z","playbook":"bug-fix","step":1}' \
+  '{"at":"2026-11-10T12:02:00Z","verdict":"pass","category":null,"tree":"ccc","path":"/work/app","agent_id":"v9","provisional":false,"run_started_at":"2026-11-10T12:00:00Z","playbook":"bug-fix","step":1}' >>"$SD/keel/verdicts.jsonl"
+eq "a verifier's provisional fail and its later pass count as one round, passed first time, with no fail category" \
+  '{"fail_categories":{"behaviour":1,"lint":1},"first_pass":1,"rounds_to_pass":{"1":1,"2":1},"verified_runs":2}' "$(ks --json | jq -cS .verifier)"
+rm -rf "$paused" && mv "$T/verdicts.before" "$SD/keel/verdicts.jsonl"
 eq "a fail in a run is dated by the run's start, as the run is" '{"lint":1}' "$(ks --json --since 2026-11-11 | jq -cS .verifier.fail_categories)"
 eq "a line it cannot parse is counted, and the rest of the file still counts" '{"lines":31,"share":0.0323,"unread":1}' "$(jq -cS .unread <<<"$out")"
 eq "a run start the user denied counts no run; only the one keel says started does" "1" "$(skill router '.runs')"

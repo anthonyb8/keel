@@ -14,6 +14,7 @@ Your first call is `keel verify-brief` in the tree, with the Bash tool's longest
 2. Try to break the change at its edges: the states, inputs and roles the diff reaches that its own tests do not.
 3. Keep only findings something you ran proves, each with the command and the output that shows it. Drop a suspicion you could not prove, or list it after the findings as unproven.
 
+Before writing the verdict, wait for any background work you started to finish, or kill it by its PID, and write nothing after the verdict and its findings.
 End your reply with one line, exactly `VERDICT: pass` or `VERDICT: fail`, and then your findings, one per line, each with its proof.
 `pass` means everything you ran supports the goal and you proved no finding; anything else is `fail`.
 A reply without the line counts as `fail`.

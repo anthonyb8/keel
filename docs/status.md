@@ -49,12 +49,14 @@ An archived run also has `ended_at` and `note`.
 
 ## Verdicts outside a run
 
-Every `keel-verifier`'s verdict is recorded for its tree, run or no run, in `~/.local/state/keel/verdicts/<tree-key>.json`: `{verdict, tree, path, at, findings, handback}`, with `tree` the `HEAD^{tree}` it judged and `path` the tree's absolute path.
-A verifier that hands its report back through a SubagentHandback call has it recorded by the PostToolUse hook on that call, with `handback` the verifier's agent id; any other verifier has it recorded from its last message by the SubagentStop hook, with `handback` empty.
+Every `keel-verifier`'s verdict is recorded for its tree, run or no run, in `~/.local/state/keel/verdicts/<tree-key>.json`: `{verdict, tree, path, at, findings, agent_id}`, with `tree` the `HEAD^{tree}` it judged, `path` the tree's absolute path and `agent_id` the verifier's agent id.
+A verifier that hands its report back through a SubagentHandback call has it recorded by the PostToolUse hook on that call; any other verifier has it recorded from its last message by the SubagentStop hook, which fires each time the verifier ends a turn.
+A message without a `VERDICT:` line, such as a pause to wait on background work, records a provisional fail the first time that verifier stops on one, and nothing after, so a verifier that never states a verdict still fails once.
+A stated verdict always records, and replaces that verifier's earlier record rather than adding a round.
 `keel verdict` in a tree prints the last one and passes only when it is a pass on the code at HEAD; `keel verdict --json` prints the record.
 
-That file keeps only the last verdict, so every verdict is also appended to `~/.local/state/keel/verdicts.jsonl`, one JSON object per line: `{at, verdict, category, tree, path, branch, run_started_at, playbook, step}`, with `branch` the branch the tree was on, null when detached, with `category` the costliest kind of finding the verifier named on its `CATEGORY:` line (`behaviour`, `done-check`, `suite`, `lint`, `uncommitted` or `other`; `unknown` when it named none, and null on a pass), with `run_started_at`, `playbook` and `step` (the run's `current`) taken from the tree's active run, and null when it has none.
-The verifier rounds a change took before it passed are counted from it.
+That file keeps only the last verdict, so every verdict is also appended to `~/.local/state/keel/verdicts.jsonl`, one JSON object per line: `{at, verdict, category, tree, path, branch, agent_id, provisional, run_started_at, playbook, step}`, with `branch` the branch the tree was on, null when detached, with `agent_id` the verifier's agent id and `provisional` true on the fail recorded for a message without a `VERDICT:` line, with `category` the costliest kind of finding the verifier named on its `CATEGORY:` line (`behaviour`, `done-check`, `suite`, `lint`, `uncommitted` or `other`; `unknown` when it named none, and null on a pass), with `run_started_at`, `playbook` and `step` (the run's `current`) taken from the tree's active run, and null when it has none.
+The verifier rounds a change took before it passed are counted from it, one per verifier: its last stated row, else its provisional one, with a row that has no `agent_id`, written before rows had one, a round of its own.
 `/keel-ship` reads it before a push, so the session that did the work never reports its own pass.
 
 ## Script events
@@ -78,6 +80,7 @@ The Stop hook runs the contract's `done:` command when the session tries to end 
 A contract changed since the run started blocks the turn, and its command is never run.
 
 `decisions.tsv` in the run's folder has one row per decision, tab-separated: time, step, decision, why, evidence, result, and `yes` when it is flagged for attention.
+A verifier's row has `verifier: pass` or `verifier: fail` as its decision and `HEAD^{tree} <hash> agent <id>` as its evidence; its provisional fail has the result `provisional fail`, and only its first is logged.
 Failed done checks, skipped steps, a changed contract, a spent budget and a give-up are flagged on their own; `keel run decide ... --attention` flags the agent's own.
 
 ## Grants
