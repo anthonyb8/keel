@@ -253,15 +253,18 @@ rm "$PACK/protected"
 
 section "templates"
 mkdir -p "$PACK/templates"
-{ cat "$ROOT/templates/issue.md"; printf '\n## Acme review\n'; } >"$PACK/templates/issue.md"
+{ cat "$ROOT/templates/feature.md"; printf '\n## Acme review\n'; } >"$PACK/templates/feature.md"
 echo "# Acme RFC" >"$PACK/templates/rfc.md"
-eq "with no pack the core's template prints" "$(cat "$ROOT/templates/issue.md")" "$($K template issue "$OTHER")"
-eq "a pack's template replaces the core's" "$(cat "$PACK/templates/issue.md")" "$($K template issue "$ACME")"
+eq "with no pack the core's template prints" "$(cat "$ROOT/templates/feature.md")" "$($K template feature "$OTHER")"
+eq "a pack's template replaces the core's" "$(cat "$PACK/templates/feature.md")" "$($K template feature "$ACME")"
 eq "a template the pack lacks falls back to the core's" "$(cat "$ROOT/templates/project.md")" "$($K template project "$ACME")"
-eq "no name lists the core's templates and the pack's, once each" "$(printf 'issue\nproject\nrfc')" "$(cd "$ACME" && $K template)"
+eq "no name lists the core's templates and the pack's, once each" "$(printf 'bug\nfeature\nproject\nrfc')" "$(cd "$ACME" && $K template)"
 refute "an unknown template fails" "$K" template nope "$ACME"
-refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/issue "$ACME"
+refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/feature "$ACME"
 rm -r "$PACK/templates"
+named=$(grep -rhoE 'keel template [a-z0-9-]+|`[a-z0-9-]+` template' "$ROOT/method" "$ROOT/rules" "$ROOT/templates" "$ROOT/README.md" |
+  sed -E 's/keel template //; s/`([^`]*)` template/\1/' | sort -u)
+eq "every template the method and rules name exists" "" "$(for n in $named; do [[ -f "$ROOT/templates/$n.md" ]] || echo "$n"; done)"
 
 section "context hook"
 out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
