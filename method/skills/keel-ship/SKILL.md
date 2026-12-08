@@ -1,13 +1,14 @@
 ---
 name: keel-ship
-description: Commit, verify, push and open a pull request for the current branch. Run only when the user invokes /keel-ship.
-disable-model-invocation: true
+description: Commit, verify, push and open a pull request for the current branch. Use when the user invokes /keel-ship or asks to commit, push or open a PR, when /keel-pickup on a project reaches an issue's commit or the final PR, or when an approved contract grants the step.
 argument-hint: "[commit | push | pr] [skip-verify]"
 ---
 
 # Ship the current branch
 
-Invoking `/keel-ship` is the explicit ask the Git rules require, for exactly the steps it names and once each:
+Running this skill is not itself an ask.
+Run it only for an ask the Git rules already accept: the user invoking `/keel-ship`, the user asking in their message ("commit this", "push it", "open the PR"), `/keel-pickup` on a Linear project, or a contract's grants.
+It covers exactly the steps that ask names, once each:
 
 | Invocation | Steps |
 |---|---|
@@ -16,7 +17,7 @@ Invoking `/keel-ship` is the explicit ask the Git rules require, for exactly the
 | `/keel-ship` or `/keel-ship pr` | check, commit, verify, push, open the PR |
 
 It covers this one run.
-The next change needs its own `/keel-ship`.
+The next change needs its own ask.
 `skip-verify` after the step, or the user saying to skip verifying in the same ask, drops the verify step for this run only.
 
 Read `~/.keel/claude/VOICE.md` before writing the commit message or the PR body.
