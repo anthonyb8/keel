@@ -1,0 +1,33 @@
+# The checks every change runs before it reaches main: shellcheck, the test
+# suite, and on a pull request the eval check. ci.yml runs it on pull requests,
+# where its job reports as "ci / test", the check main's ruleset requires;
+# release.yml runs it again on main before releasing. A called workflow sees its
+# caller's github context, so github.event_name and github.base_ref are the
+# pull request's here.
+name: test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: treehouse
+        run: go install github.com/kunchenguid/treehouse/v3@v3.1.2 && echo "$(go env GOPATH)/bin" >>"$GITHUB_PATH"
+      - name: shellcheck
+        run: git ls-files -z '*.sh' rails/bin | xargs -0 shellcheck -x
+      - name: tests
+        run: tests/run.sh
+      - name: eval results
+        if: github.event_name == 'pull_request'
+        run: learning/evals/ci-check.sh "origin/${{ github.base_ref }}"
