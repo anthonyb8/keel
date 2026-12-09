@@ -6,8 +6,8 @@ A pack's rules, injected at session start, add to both and win where they disagr
 
 ## Issues
 
-- Write an issue with `/keel-spec`, from `keel template issue`, and a build too big for one PR from `keel template project`.
-  Keep every heading, and say why one is empty. Build an issue with `/keel-pickup ABC-123`, which runs the issue playbook.
+- Write an issue with `/keel-spec`, from `keel template feature`, or `keel template bug` for something broken, and a build too big for one PR from `keel template project`.
+  Keep every heading, and say why one is empty. Build an issue with `/keel-pickup ABC-123`, which runs the issue playbook, or the bug-fix playbook for a bug.
 
 ## Running things
 

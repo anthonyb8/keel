@@ -27,7 +27,7 @@
 #                               relate <A> blocks <B>
 #                               project create|get|order|update <name or code, such as P-ANB-12> [--summary <s>] [--body <file>]
 #   keel template [name] [dir]
-#                             print the issue or project template that applies in dir; no name lists them
+#                             print the feature, bug or project template that applies in dir; no name lists them
 #   keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]
 #                             start a run in this tree, recorded under ~/.local/state/keel/runs, with
 #                             the playbook's numbered steps unless --steps names a file of them
