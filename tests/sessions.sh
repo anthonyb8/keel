@@ -139,6 +139,7 @@ for case in \
   "bug-fix|the acme app crashes with a TypeError when the cart is empty; fix it" \
   "investigation|how does this repository decide which branch a new tree is cut from?" \
   "babysit-pr|get PR #12 green" \
+  "review-pr|review #12" \
   "pause|pause here: I have to stop for today with the work in this tree half done, and another session will pick it up tomorrow" \
   "pickup|pick up where the last session in this tree stopped"; do
   playbook=${case%%|*}
