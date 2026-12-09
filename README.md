@@ -104,7 +104,24 @@ tests/sessions.sh     # real Haiku sessions through the hooks and the router; ne
 tests/linear-live.sh  # read-only checks against the real Linear workspaces; needs both API keys, kept out of CI
 ```
 
-CI runs shellcheck and `tests/run.sh` on every pull request.
+CI runs shellcheck, `tests/run.sh` and the eval check, `learning/evals/ci-check.sh`, on every pull request, from `.github/workflows/test.yml`.
+`ci.yml` runs it on pull requests, where it reports as the check `ci / test`; `release.yml` runs it again on each push to `main`, then releases.
+
+`main` changes only through a pull request whose `ci / test` check passed: no direct push, force-push or deletion, with repository admins able to bypass in an emergency.
+The ruleset that enforces this is kept in `.github/rulesets/protect-main.json` and applied by hand, so a change to the file does nothing until it is applied:
+
+```sh
+# create it, once
+gh api --method POST repos/anthonyb8/keel/rulesets --input .github/rulesets/protect-main.json
+# update it after changing the file
+id=$(gh api repos/anthonyb8/keel/rulesets --jq '.[] | select(.name == "Protect main") | .id')
+gh api --method PUT "repos/anthonyb8/keel/rulesets/$id" --input .github/rulesets/protect-main.json
+# compare the live ruleset with the file; no output means they match
+diff <(gh api "repos/anthonyb8/keel/rulesets/$id" | jq -S '{name, target, enforcement, conditions, rules: (.rules | sort_by(.type)), bypass_actors}') \
+     <(jq -S '.rules |= sort_by(.type)' .github/rulesets/protect-main.json)
+```
+
+Renaming the job in `ci.yml` or `test.yml` renames the check, so the ruleset's required check changes with it.
 
 Run the suite from a directory outside any repository, with `TMPDIR` under `/var/tmp`, such as `mkdir -p /var/tmp/keel-run && cd /var/tmp/keel-run && TMPDIR=/var/tmp/keel-run ~/path/to/keel/tests/run.sh`.
 Keep words such as "test" or "eval" out of that directory's name: the eval fixtures are built under it, and the suite checks that nothing they hold says what they are for.
