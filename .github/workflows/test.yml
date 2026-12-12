@@ -24,6 +24,9 @@ jobs:
           go-version: stable
       - name: treehouse
         run: go install github.com/kunchenguid/treehouse/v3@v3.1.2 && echo "$(go env GOPATH)/bin" >>"$GITHUB_PATH"
+      # th, in rails/shell/keel.zsh, is tested under zsh, which the runner lacks.
+      - name: zsh
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends zsh
       - name: shellcheck
         run: git ls-files -z '*.sh' rails/bin | xargs -0 shellcheck -x
       - name: tests
