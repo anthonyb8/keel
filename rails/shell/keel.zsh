@@ -1,5 +1,6 @@
 # Shell side of keel: th, thr, tt and ttr on keel. Source it from .zshrc only
-# at the switch (row 12); until then harness.zsh defines the same names.
+# at the switch's step 3 (docs/switch.md); until then harness.zsh defines the
+# same names.
 
 export PATH="$HOME/.local/bin:$PATH"
 

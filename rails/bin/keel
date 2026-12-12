@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # keel: the front door to sessions that run on keel's rules and rails.
 #
-#   keel claude [args]        run claude on keel's config dir, ~/.keel/claude
+#   keel claude [args]        run claude on keel's config dir, ~/.keel/claude; once install.sh
+#                             --global's step 1 has made that ~/.claude, a plain claude
 #   keel init                 make ~/.keel/you, the user's own rules, voice, opinions and
 #                             settings, from templates/you; a file already there is kept
 #   keel version              print the version sessions run, or the checkout's path under keel use
@@ -106,9 +107,12 @@
 # shellcheck disable=SC2016 # keel linear's GraphQL documents hold literal $variables
 set -euo pipefail
 
-# The config dir is set by `keel claude` and nowhere else: Claude Code ignores
-# CLAUDE_CONFIG_DIR in project and local settings, and setting it in the shell
-# would move every plain `claude` off harness too.
+# Until the switch, the config dir is set by `keel claude` and nowhere else:
+# Claude Code ignores CLAUDE_CONFIG_DIR in project and local settings, and
+# setting it in the shell would move every plain `claude` off harness too.
+# Once install.sh --global's step 1 has linked ~/.claude to ~/.keel/claude,
+# `keel claude` sets nothing and is a plain `claude`, on ~/.claude.json like
+# any other session, so the two never keep separate copies of that file.
 #
 # Trees keel leases are held as keel:<branch> and keel:agent-<id>, never
 # harness's claude:, so neither system's sweep or stop hook can return a tree
@@ -1012,8 +1016,17 @@ version() {
 # running session keeps what it already loaded and reads every file it has not
 # yet from the new copy, so it is told rather than stopped.
 switch_to() {
-  local dir="$1" f pid live=0
+  local dir="$1" f to pid live=0
   [[ -x "$dir/install.sh" ]] || die "$dir is not a keel copy: it has no install.sh"
+  # install.sh --global links tools and treehouse's config through
+  # ~/.keel/current. A copy without one of them, such as a release from before
+  # the switch, would leave that link dangling, and its install.sh would put
+  # back the exclusion of ~/.claude/CLAUDE.md, by then keel's own rules.
+  for f in "$HOME"/.local/bin/* "$HOME/.config/treehouse/config.toml"; do
+    [[ -L "$f" ]] && to=$(readlink "$f") && [[ "$to" == "$HOME/.keel/current/"* ]] || continue
+    [[ -e "$dir/${to#"$HOME/.keel/current/"}" ]] ||
+      die "$dir has no ${to#"$HOME/.keel/current/"}, which $f links to through ~/.keel/current; undo the install.sh --global step that linked it first (docs/switch.md)"
+  done
   for f in "$HOME"/.keel/claude/sessions/*.json; do
     [[ -f "$f" ]] || continue
     pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
@@ -2363,7 +2376,11 @@ if [[ "$HELPED" == *" $cmd "* ]] &&
 fi
 
 case "$cmd" in
-claude) CLAUDE_CONFIG_DIR="$HOME/.keel/claude" exec claude "$@" ;;
+claude)
+  # Unset too, so one started from a keel session from before the switch uses ~/.claude.json.
+  [[ "$HOME/.claude" -ef "$HOME/.keel/claude" ]] && exec env -u CLAUDE_CONFIG_DIR claude "$@"
+  CLAUDE_CONFIG_DIR="$HOME/.keel/claude" exec claude "$@"
+  ;;
 init) init ;;
 version) version ;;
 update) update "$@" ;;

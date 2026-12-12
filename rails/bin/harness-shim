@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Stands in for ~/.local/bin/harness after install.sh --global's step 1, for
+# the week before harness is archived: logs each call, then runs the real
+# harness, so nothing that still calls it breaks and the log shows what does.
+#
+# Each call appends one tab-separated line to
+# ~/.local/state/keel/harness-calls.log: the time, the caller's pid and command
+# line, the directory it ran in, and the arguments. A failure to log never
+# stops the call.
+set -u
+
+log="${XDG_STATE_HOME:-$HOME/.local/state}/keel/harness-calls.log"
+caller=$(tr '\0' ' ' <"/proc/$PPID/cmdline" 2>/dev/null) ||
+  caller=$(ps -o args= -p "$PPID" 2>/dev/null) || caller="?"
+{
+  mkdir -p "${log%/*}" &&
+    printf '%s\t%s %s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PPID" "${caller% }" "$PWD" "$*" >>"$log"
+} 2>/dev/null
+
+exec "$HOME/harness/bin/harness" "$@"

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Reach every dev server on a remote box from this machine's browser through
+# one SSH SOCKS proxy, with no per-port forwards. Runs on the laptop, not the
+# server.
+#
+#   devproxy [host]            run the proxy in the foreground; Ctrl-C stops it
+#   devproxy browser [host]    open a dedicated browser profile that uses it,
+#                              starting the proxy in the background if needed
+#
+# In that profile `localhost` is the remote box's localhost, so every
+# worktree's ports, an API the page calls on 127.0.0.1, and OAuth callbacks to
+# localhost all work unchanged. The rest of the browser is untouched.
+#
+# Host defaults to $DEVPROXY_HOST, else "server"; port to $DEVPROXY_PORT, else 1080.
+set -euo pipefail
+
+PORT="${DEVPROXY_PORT:-1080}"
+
+usage() {
+  awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
+  exit "${1:-0}"
+}
+
+ssh_args() {
+  echo -N -D "127.0.0.1:$PORT" \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3
+}
+
+proxy_up() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+}
+
+find_browser() {
+  local b
+  for b in chromium chromium-browser google-chrome-stable google-chrome brave; do
+    command -v "$b" >/dev/null && {
+      echo "$b"
+      return
+    }
+  done
+  return 1
+}
+
+case "${1:-}" in
+-h | --help) usage 0 ;;
+browser)
+  host="${2:-${DEVPROXY_HOST:-server}}"
+  if ! proxy_up; then
+    # shellcheck disable=SC2046 # ssh_args is a flat list of fixed words
+    ssh -f $(ssh_args) "$host"
+  fi
+  browser=$(find_browser) || {
+    echo "devproxy: no Chromium-family browser found; see docs/devproxy.md in keel for Firefox" >&2
+    exit 1
+  }
+  # <-loopback> removes the browser's built-in bypass for localhost, which is
+  # the whole point: without it localhost would stay on this machine. A
+  # socks5 proxy also resolves names on the remote side.
+  "$browser" \
+    --user-data-dir="$HOME/.config/devproxy-browser" \
+    --proxy-server="socks5://127.0.0.1:$PORT" \
+    --proxy-bypass-list="<-loopback>" >/dev/null 2>&1 &
+  disown
+  ;;
+*)
+  host="${1:-${DEVPROXY_HOST:-server}}"
+  # shellcheck disable=SC2046 # ssh_args is a flat list of fixed words
+  exec ssh $(ssh_args) "$host"
+  ;;
+esac

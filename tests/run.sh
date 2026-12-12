@@ -2612,4 +2612,180 @@ sed -i 's#^PAIRS=(#PAIRS=(\n  "$ROOT/rules/keel.md|$HOME/.claude/CLAUDE.md"#' "$
 "$T/bad/install.sh" >/dev/null
 refute "an install that writes a harness path is caught" test "$before" == "$(snapshot_harness)"
 
+section "the switch"
+# A machine still on harness, in a HOME of its own: install.sh --global writes
+# the very paths the isolation check above guards.
+export HOME="$T/switch"
+H="$HOME/harness"
+mkdir -p "$H/bin" "$H/claude" "$H/treehouse" "$HOME/.claude/jobs" "$HOME/.local/bin" \
+  "$HOME/.config/treehouse" "$HOME/.config/treetop"
+for tool in harness agent-fanout handoff devproxy; do
+  printf '#!/bin/sh\necho "%s $# $*"\n' "$tool" >"$H/bin/$tool"
+  chmod +x "$H/bin/$tool"
+  ln -s "$H/bin/$tool" "$HOME/.local/bin/$tool"
+done
+echo "harness rules" >"$H/claude/CLAUDE.md"
+ln -s "$H/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+echo "harness job" >"$HOME/.claude/jobs/one"
+echo '{"who": "harness"}' >"$HOME/.claude.json"
+echo "max_trees = 8" >"$H/treehouse/config.toml"
+ln -s "$H/treehouse/config.toml" "$HOME/.config/treehouse/config.toml"
+printf '%s\n' 'export EDITOR=vi' '[[ -f ~/harness/shell/harness.zsh ]] && source ~/harness/shell/harness.zsh' >"$HOME/.zshrc"
+cat >"$HOME/.config/treetop/config.toml" <<'TOML'
+[repos."~/app"]
+on_catch_up = ["harness", "provision"]
+
+[claude]
+config_dirs = ["~/.keel/claude", "~/.claude"]
+
+[hooks]
+on_return = ["harness", "stack", "down"]
+TOML
+"$ROOT/install.sh" >/dev/null
+echo '{"who": "keel"}' >"$HOME/.keel/claude/.claude.json"
+# An exclusion of your own, which the switch must keep.
+jq '.claudeMdExcludes += ["/srv/other/CLAUDE.md"]' "$HOME/.keel/you/settings.json" >"$T/s" && cat "$T/s" >"$HOME/.keel/you/settings.json"
+G() { "$ROOT/install.sh" --global "$@"; }
+# Each path the switch can touch, with its link target or content hash.
+switch_state() {
+  local p
+  for p in .claude .claude.json .claude-harness .claude-harness.json .local/bin/harness .local/bin/devproxy \
+    .local/bin/agent-fanout .local/bin/handoff .config/treehouse/config.toml .zshrc .config/treetop/config.toml; do
+    if [[ -L "$HOME/$p" ]]; then
+      echo "$p -> $(readlink "$HOME/$p")"
+    elif [[ -f "$HOME/$p" ]]; then
+      echo "$p $(sha256sum <"$HOME/$p" | cut -c1-16)"
+    elif [[ -d "$HOME/$p" ]]; then
+      echo "$p dir $(find "$HOME/$p" | wc -l)"
+    else
+      echo "$p none"
+    fi
+  done
+}
+changed() { diff <(echo "$1") <(echo "$2") | sed -n 's/^> //p' | cut -d' ' -f1 | tr '\n' ' '; }
+excludes_home() { jq -e '.claudeMdExcludes | index("/home/*/.claude/CLAUDE.md")' "$HOME/.keel/claude/settings.json"; }
+steps() { grep '^step [1-4], '; }
+
+s0=$(switch_state)
+out=$(G)
+eq "a bare --global changes nothing" "$s0" "$(switch_state)"
+out=$(G --check)
+refute "--global --check fails before the switch" G --check
+eq "and reports each step" "$(printf 'step %s: not done\n' '1, Claude Code' '2, treehouse' '3, shell' '4, treetop')" "$(steps <<<"$out")"
+
+sleep 300 3<"$HOME/.claude/jobs/one" &
+held=$!
+err=$(G --step 1 2>&1)
+refute "step 1 refuses while a process has a file open under ~/.claude" test $? -eq 0
+check "naming the process" grep -q "^$held sleep 300" <<<"$err"
+eq "and moves nothing" "$s0" "$(switch_state)"
+kill "$held" && wait "$held" 2>/dev/null
+# Claude Code sessions holding no file open: one on ~/.claude, as harness's
+# run, and one on keel's config dir.
+env -u CLAUDE_CONFIG_DIR bash -c 'exec -a claude sleep 300' &
+idle=$!
+CLAUDE_CONFIG_DIR="$HOME/.keel/claude" bash -c 'exec -a claude sleep 300' &
+keel_session=$!
+sleep 0.2
+err=$(G --step 1 2>&1)
+refute "step 1 refuses while an idle claude session runs on ~/.claude" test $? -eq 0
+check "naming it" grep -q "^$idle claude 300" <<<"$err"
+refute "but not a session on keel's config dir" grep -q "^$keel_session " <<<"$err"
+eq "and moves nothing" "$s0" "$(switch_state)"
+kill "$idle" && wait "$idle" 2>/dev/null
+
+out=$(G --step 1)
+eq "step 1 runs once nothing uses ~/.claude, while a keel session runs on" 0 $?
+kill "$keel_session" && wait "$keel_session" 2>/dev/null
+s1=$(switch_state)
+eq "and changes only its own paths" \
+  ".claude .claude.json .claude-harness .claude-harness.json .local/bin/harness .local/bin/devproxy .local/bin/agent-fanout .local/bin/handoff " \
+  "$(changed "$s0" "$s1")"
+eq "~/.claude is a link to keel's config dir" "$HOME/.keel/claude" "$(readlink "$HOME/.claude")"
+eq "harness's is kept as ~/.claude-harness" "harness job" "$(cat "$HOME/.claude-harness/jobs/one")"
+eq "and its .claude.json as ~/.claude-harness.json" '{"who": "harness"}' "$(cat "$HOME/.claude-harness.json")"
+eq "~/.claude.json is a copy of keel's" '{"who": "keel"}' "$(cat "$HOME/.claude.json")"
+check "never a link, which Claude Code's save would replace" test ! -L "$HOME/.claude.json"
+eq "devproxy is keel's" "$HOME/.keel/current/rails/bin/devproxy" "$(readlink "$HOME/.local/bin/devproxy")"
+eq "harness is the shim" "$HOME/.keel/current/rails/bin/harness-shim" "$(readlink "$HOME/.local/bin/harness")"
+refute "agent-fanout and handoff are gone" test -e "$HOME/.local/bin/agent-fanout" -o -L "$HOME/.local/bin/handoff"
+refute "keel's settings no longer exclude ~/.claude/CLAUDE.md, now keel's own rules" excludes_home
+eq "while your own exclusion stays" '["/srv/other/CLAUDE.md"]' "$(jq -c .claudeMdExcludes "$HOME/.keel/claude/settings.json")"
+"$ROOT/install.sh" >/dev/null
+refute "and a re-run of install.sh leaves it out" excludes_home
+check "with --check clean" "$ROOT/install.sh" --check
+eq "keel claude no longer sets a config dir" "config=" "$("$HOME/.local/bin/keel" claude | head -1)"
+eq "and drops one it inherits" "config=" "$(CLAUDE_CONFIG_DIR="$HOME/.keel/claude" "$HOME/.local/bin/keel" claude | head -1)"
+eq "--global --check reports step 1 done and the rest not" \
+  "$(printf 'step %s\n' '1, Claude Code: done' '2, treehouse: not done' '3, shell: not done' '4, treetop: not done')" \
+  "$(G --check | steps)"
+eq "and a bare --global says the same" "$(G --check | steps)" "$(G | steps)"
+
+shim_out=$(cd "$T" && sh -c '"$0" provision "two words"; :' "$HOME/.local/bin/harness")
+eq "the shim runs the real harness with its arguments as they were" "harness 2 provision two words" "$shim_out"
+when="" caller="" dir="" args=""
+IFS=$'\t' read -r when caller dir args <"$HOME/.local/state/keel/harness-calls.log"
+check "and logs the time" grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' <<<"$when"
+check "the caller's pid and command line" grep -qE '^[0-9]+ sh -c ' <<<"$caller"
+eq "the directory it ran in" "$T" "$dir"
+eq "and the arguments" "provision two words" "$args"
+
+undo=$(sed -n '/^To undo step 1/,$s/^  //p' <<<"$out")
+# ~/.claude a real directory again: its rm fails, and a mv after it would put
+# harness's folder inside it.
+rm "$HOME/.claude" && mkdir "$HOME/.claude"
+s_dir=$(switch_state)
+(eval "$undo") >/dev/null 2>&1
+refute "step 1's printed undo fails when ~/.claude is no longer the link" test $? -eq 0
+eq "and moves nothing" "$s_dir" "$(switch_state)"
+check "and --check says ~/.claude is no longer switched" grep -qx "NOT SWITCHED: $HOME/.claude is not a link to $HOME/.keel/claude" <<<"$(G --step 1 --check)"
+rmdir "$HOME/.claude" && ln -s "$HOME/.keel/claude" "$HOME/.claude"
+(eval "$undo") >/dev/null 2>&1
+eq "step 1's printed undo puts every path back" "$s0" "$(switch_state)"
+check "and the exclusion back in keel's settings" excludes_home
+eq "and keel claude on keel's config dir again" "config=$HOME/.keel/claude" "$("$HOME/.local/bin/keel" claude | head -1)"
+G --step 1 >/dev/null
+eq "step 1 runs again after its undo" "$s1" "$(switch_state)"
+# Switched with no .claude.json of keel's: the ~/.claude.json a plain claude
+# makes later must survive the undo rather than be overwritten by harness's.
+(eval "$undo") >/dev/null 2>&1
+mv "$HOME/.keel/claude/.claude.json" "$T/keel.claude.json"
+out=$(G --step 1)
+echo '{"who": "plain claude"}' >"$HOME/.claude.json"
+(eval "$(sed -n '/^To undo step 1/,$s/^  //p' <<<"$out")") >/dev/null 2>&1
+eq "the undo keeps a ~/.claude.json made after the switch, in keel's config dir" '{"who": "plain claude"}' "$(cat "$HOME/.keel/claude/.claude.json")"
+eq "and puts harness's back" '{"who": "harness"}' "$(cat "$HOME/.claude.json")"
+mv "$T/keel.claude.json" "$HOME/.keel/claude/.claude.json"
+G --step 1 >/dev/null
+eq "and step 1 runs again after it" "$s1" "$(switch_state)"
+
+out=$(G --step 2)
+eq "step 2 changes only treehouse's config" ".config/treehouse/config.toml " "$(changed "$s1" "$(switch_state)")"
+eq "linking keel's" "$HOME/.keel/current/rails/treehouse/config.toml" "$(readlink "$HOME/.config/treehouse/config.toml")"
+check "whose post_create runs keel provision" grep -qF "'\"\$HOME/.local/bin/keel\" provision'" "$HOME/.config/treehouse/config.toml"
+check "and prints how to point it back at harness's" grep -qF "  ln -sfn $H/treehouse/config.toml $HOME/.config/treehouse/config.toml" <<<"$out"
+# A keel from before the switch has none of the files its links go through.
+cp -r "$ROOT" "$T/preswitch" && rm -r "$T/preswitch/rails/bin/harness-shim" "$T/preswitch/rails/bin/devproxy" "$T/preswitch/rails/treehouse"
+err=$("$HOME/.local/bin/keel" use "$T/preswitch" 2>&1)
+refute "keel use refuses a copy that would leave the switch's links dangling" test $? -eq 0
+check "naming a link" grep -q "which $HOME/.local/bin/[a-z]* links to through ~/.keel/current" <<<"$err"
+eq "and the copy in use stays" "$ROOT" "$(readlink "$HOME/.keel/current")"
+
+s2=$(switch_state)
+out3=$(G --step 3)
+out4=$(G --step 4)
+eq "steps 3 and 4 edit nothing" "$s2" "$(switch_state)"
+keel_zsh='[[ -f ~/.keel/current/rails/shell/keel.zsh ]] && source ~/.keel/current/rails/shell/keel.zsh'
+eq "step 3 prints ~/.zshrc's harness line and keel's in its place" \
+  "$(printf '%s\n' '  line 2: [[ -f ~/harness/shell/harness.zsh ]] && source ~/harness/shell/harness.zsh' "  to:     $keel_zsh")" \
+  "$(grep -E '^  (line|to)' <<<"$out3")"
+eq "step 4 prints treetop's lines to change: hooks on keel, sessions from ~/.claude alone" \
+  "$(printf '%s\n' '  line 2: on_catch_up = ["harness", "provision"]' '  to:     on_catch_up = ["keel", "provision"]' \
+    '  line 5: config_dirs = ["~/.keel/claude", "~/.claude"]' '  to:     config_dirs = ["~/.claude"]' \
+    '  line 8: on_return = ["harness", "stack", "down"]' '  to:     on_return = ["keel", "stack", "down"]')" \
+  "$(grep -E '^  (line|to)' <<<"$out4")"
+printf '%s\n' 'export EDITOR=vi' "$keel_zsh" >"$HOME/.zshrc"
+sed -i -e 's/"harness"/"keel"/' -e 's/^config_dirs = .*/config_dirs = ["~\/.claude"]/' "$HOME/.config/treetop/config.toml"
+check "--global --check passes once the printed lines are changed" G --check
+
 summary

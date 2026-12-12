@@ -2,8 +2,9 @@
 
 The setup every Claude session runs in: enforced rails, one front door that picks a playbook for the task, and a trust layer that lets an agent be left alone with a task and trusted with what it brings back.
 
-keel is built beside [harness](https://github.com/anthonyb8/harness) and replaces it once it reaches parity.
-Until then it never writes a harness path: a keel session runs through `keel claude`, on its own config dir, and a plain `claude` stays exactly as it was.
+keel was built beside [harness](https://github.com/anthonyb8/harness) and replaces it through `install.sh --global`, one reversible step at a time; [docs/switch.md](docs/switch.md).
+Until a machine takes step 1, keel never writes a harness path: a keel session runs through `keel claude`, on its own config dir, and a plain `claude` stays exactly as it was.
+After it, `~/.claude` is keel's config dir and a plain `claude` runs on keel.
 
 ## Install
 
@@ -23,6 +24,9 @@ keel use <version>           # and back to a release
 ~/.keel/current/install.sh --check   # report drift without changing anything
 ```
 
+To make keel the setup every session runs in, in place of harness, `install.sh --global` takes over harness's paths one step at a time, each run alone with `--step <n>` and undone by the commands it prints: 1 Claude Code (`~/.claude`, `devproxy` and the `harness` shim in `~/.local/bin`), 2 treehouse's config, 3 the line of `~/.zshrc` and 4 treetop's config, the last two printed for you to change.
+A bare `--global` says what each step would do and runs none, and `--global --check` reports each step's state; [docs/switch.md](docs/switch.md).
+
 A switch runs the target's own `install.sh`, which swaps `~/.keel/current` in one rename, merges its settings and relinks its skills.
 `~/.keel/versions` keeps the newest 5 releases, and whichever is in use or was before it.
 
@@ -30,13 +34,14 @@ A switch runs the target's own `install.sh`, which swaps `~/.keel/current` in on
 `keel init`, which `install.sh` runs, makes it from `templates/you/` and keeps any file already there, with a local git history and no remote.
 keel's rules in `rules/keel.md` import your `CLAUDE.md`, and keel's settings are merged into yours rather than linked, since Claude Code writes to that file: each install takes out what the last keel added, keeps your entries and Claude Code's, and adds the new ones.
 
-`rails/shell/keel.zsh` defines `th`, `thr`, `tt` and `ttr` on keel; source it only at the switch, since harness's shell defines the same names.
+`rails/shell/keel.zsh` defines `th`, `thr`, `tt` and `ttr` on keel; source it only at the switch's step 3, since harness's shell defines the same names.
 
 Requires `claude`, `treehouse`, `jq` and `git`.
 
-`keel claude` runs `claude` with `CLAUDE_CONFIG_DIR=~/.keel/claude`.
+Before the switch, `keel claude` runs `claude` with `CLAUDE_CONFIG_DIR=~/.keel/claude`.
 Its login, transcripts, memory, plugins and background jobs live there, apart from harness's.
 The variable is set by `keel claude` alone, never in the shell or a settings file.
+After step 1, `~/.claude` is a link to `~/.keel/claude`, and `keel claude` sets nothing: it is a plain `claude`, kept for muscle memory.
 
 ## What it does
 
@@ -89,12 +94,13 @@ Each directory is created by the row that first puts something in it.
 
 ```
 rules/       keel.md, keel's own rules
-rails/       bin/keel, settings.json and its hooks, lib/ (git-guard.py, config.py, sockrelay.mjs), shell/keel.zsh
+rails/       bin/ (keel, devproxy, harness-shim), settings.json and its hooks, lib/ (git-guard.py, config.py, sockrelay.mjs),
+             shell/keel.zsh, treehouse/config.toml
 method/      router.md, playbooks/, skills/ and agents/keel-agent.md, linked into ~/.keel
 trust/       the contract, its hooks and skills
 learning/    skills/keel-reflect, eval.sh, evals/<playbook>/ and their results
 templates/   feature, bug and project templates, for keel template, and you/, the starter ~/.keel/you
-docs/        status.md, the run schema; how each part works
+docs/        status.md, the run schema; switch.md, the switch from harness; how each part works
 tests/       run.sh for the logic, against a throwaway HOME
 ```
 
