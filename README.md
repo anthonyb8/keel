@@ -26,7 +26,7 @@ keel use <version>           # and back to a release
 A switch runs the target's own `install.sh`, which swaps `~/.keel/current` in one rename, merges its settings and relinks its skills.
 `~/.keel/versions` keeps the newest 5 releases, and whichever is in use or was before it.
 
-`~/.keel/you` holds your own rules (`CLAUDE.md`), `VOICE.md`, `OPINIONS.md`, `settings.json` and `repos/`, the repo config.
+`~/.keel/you` holds your own rules (`CLAUDE.md`), `VOICE.md`, `OPINIONS.md`, `settings.json`, `repos/`, the repo config, and `skills/`, your own skills, which `install.sh` links beside keel's unless keel has one of the same name.
 `keel init`, which `install.sh` runs, makes it from `templates/you/` and keeps any file already there, with a local git history and no remote.
 keel's rules in `rules/keel.md` import your `CLAUDE.md`, and keel's settings are merged into yours rather than linked, since Claude Code writes to that file: each install takes out what the last keel added, keeps your entries and Claude Code's, and adds the new ones.
 

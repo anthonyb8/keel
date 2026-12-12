@@ -96,6 +96,23 @@ echo stale >"$HOME/.keel/claude/VOICE.md.tmp" && mv "$HOME/.keel/claude/VOICE.md
 "$ROOT/install.sh" >/dev/null
 eq "a link replaced with a file is relinked" "$HOME/.keel/you/VOICE.md" "$(readlink "$HOME/.keel/claude/VOICE.md")"
 eq "and the file is kept as .bak" "stale" "$(cat "$HOME/.keel/claude/VOICE.md.bak")"
+# One skill of yours named like keel's in each of method/, trust/ and learning/.
+clash=(method/skills/keel-spec trust/skills/keel-verify learning/skills/keel-reflect)
+mkdir -p "$HOME/.keel/you/skills/mine"
+echo "# mine" >"$HOME/.keel/you/skills/mine/SKILL.md"
+for c in "${clash[@]}"; do
+  mkdir -p "$HOME/.keel/you/skills/${c##*/}"
+  echo "# not keel's" >"$HOME/.keel/you/skills/${c##*/}/SKILL.md"
+done
+err=$("$ROOT/install.sh" 2>&1 >/dev/null)
+eq "install links a skill of your own from ~/.keel/you/skills" "$HOME/.keel/you/skills/mine" "$(readlink "$HOME/.keel/claude/skills/mine")"
+eq "but never over one of keel's, from method/, trust/ or learning/" \
+  "$(for c in "${clash[@]}"; do echo "$HOME/.keel/current/$c"; done)" \
+  "$(for c in "${clash[@]}"; do readlink "$HOME/.keel/claude/skills/${c##*/}"; done)"
+check "and says it left yours out" grep -qx "skipped  $HOME/.keel/you/skills/keel-spec: keel has a skill of that name" <<<"$err"
+rm -r "$HOME/.keel/you/skills"
+"$ROOT/install.sh" >/dev/null
+check "a skill of yours you remove loses its link" test ! -L "$HOME/.keel/claude/skills/mine"
 
 section "your own files"
 YOU="$HOME/.keel/you"
