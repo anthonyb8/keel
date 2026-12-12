@@ -57,8 +57,9 @@ The variable is set by `keel claude` alone, never in the shell or a settings fil
   Every copy of a repository reads the same file through its origin, with nothing in the repository and nothing registered. A session there gets the rules file the config names, headed with the config file, and a few facts from it, such as the base and the fast check.
   A broken config fails every command that reads it, rather than read as an unset value, and a session in that repository starts told why it has no rules.
 - **Verify brief.** `keel verify-brief` prints what a verifier starts from: the base, the commits and diff stat against it, the contract's done check, then the repo config's `checks.fast` and `checks.select` run against the base, each with its exit and output tail, cached by the code it ran on so a second round reruns nothing unchanged, and `checks.gate` named for the verifier to run once the change is visible; a tree with uncommitted files is never cached, and a check that reads state outside the tree, such as `keel verdict`, does not belong in it.
-- **Stacks.** `keel stack up` starts the tree's stack with the repo config's `stack.run` and prints the URL `stack.url` names once it serves; `keel stack down` stops it, and `keel stack release` runs `stack.release`.
-  `keel e2e` runs browser tests against it from a container on no network but the ports `stack.ports` names.
+- **Stacks.** `keel stack up` starts the tree's stack with the repo config's `stack.run` and prints the URL `stack.url` names once it serves, with `stack.sign_in`; it adds `stack.reset` on the tree's first `up`, after a branch switch and after a `stack.reset_when` path changes.
+  `keel stack down` stops it, and `keel stack release` runs `stack.release`.
+  `keel e2e` runs browser tests against it with `e2e.run`, else from a container on no network but the ports `stack.ports` names.
   keel's stack state lives in the tree's git dir as `keel-stack`, apart from harness's.
 - **git-guard.** A `PreToolUse` hook refuses any merge, rebase, cherry-pick or revert that would move a protected branch: the base, the default branch and the repo config's `branches.protected`, as `keel protected` prints them, and any branch when `keel protected` fails.
   What it cannot place, such as a git call inside `bash -c`, it refuses rather than guesses.

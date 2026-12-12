@@ -55,16 +55,17 @@ url = "node scripts/stack.mjs url"
 ports = "node scripts/stack.mjs ports"
 # Frees what the stack keeps after it stops, such as its database.
 release = "node scripts/stack.mjs release"
-# Added to `run` on a tree's first start, and after the branch changes a path
-# matching `reset_when`.
+# Added to `run` on a tree's first up, after a branch switch, and after a
+# path matching `reset_when` changes, committed or not.
 reset = "--reset"
-# The paths whose change needs a reset.
+# The paths whose change needs a reset: one git :(glob) pathspec, where a
+# trailing /** matches files at any depth.
 reset_when = "supabase/migrations/**"
-# How to sign in, printed with the URL.
+# How to sign in, printed on its own line after the URL.
 sign_in = "admin@example.com, password in .env.local"
 
 [e2e]
-# Runs the browser tests, or one spec.
+# Runs the browser tests, or one spec, in place of keel's Playwright container.
 run = "npx playwright test {spec}"
 # Where the browser tests live.
 dir = "e2e"

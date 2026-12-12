@@ -636,6 +636,83 @@ check "release runs the config's stack.release in the tree" grep -qxF "$KT" "$T/
 eq "a release that exits 2, having nothing to free, succeeds and says nothing" "exit 0" "$(cd "$KT" && STACK_NO_RELEASE=1 $K stack release 2>&1; echo "exit $?")"
 check "a repo whose config sets no stack.release has nothing to release" bash -c "cd '$OTHER' && $K stack release"
 
+section "stack reset"
+# The fixture's stack with a reset, the paths that need one and a sign-in.
+# up_args brings KR's stack up and down again and prints the arguments its
+# run was given, with up's stdout in $T/up-out and its stderr in $T/up-err.
+acme_config 'stack.reset = "--reset"' 'stack.reset_when = "db/migrations/**"' 'stack.sign_in = "admin@example.com, password in .env"'
+create KR "$ACME" feature/acme-4-reset
+up_args() { # up_args [up args]...
+  (cd "$KR" && $K stack up "$@" >"$T/up-out" 2>"$T/up-err") || fail "up starts the stack" "$(tail -1 "$T/up-err")"
+  (cd "$KR" && $K stack down >/dev/null)
+  tail -1 "$T/stack-runs"
+}
+eq "a tree's first up adds the reset" "--reset" "$(up_args)"
+check "and says why" grep -qF "keel: adding stack.reset (--reset), since this tree has no record of an earlier up" "$T/up-err"
+eq "up prints the sign-in on its own line after the URL" "$(printf '%s\n' "http://127.0.0.1:$STACK_PORT/" "sign in: admin@example.com, password in .env")" "$(cat "$T/up-out")"
+eq "a second up does not" "" "$(up_args)"
+mkdir -p "$KR/src" "$KR/db/migrations/2026"
+echo x >"$KR/src/app.js"
+git -C "$KR" add src/app.js && git -C "$KR" commit -q -m "app"
+eq "a commit outside reset_when does not reset" "" "$(up_args)"
+echo "create table t ();" >"$KR/db/migrations/2026/0002_t.sql"
+git -C "$KR" add db && git -C "$KR" commit -q -m "migration"
+eq "a commit adding a file at any depth under reset_when resets on the next up" "--reset" "$(up_args)"
+check "and says which paths changed" grep -qF "since files matching db/migrations/** changed since the last up" "$T/up-err"
+eq "and only that one" "" "$(up_args)"
+echo "create table u ();" >"$KR/db/migrations/0003_u.sql"
+eq "an uncommitted new file under reset_when resets" "--reset" "$(up_args)"
+eq "but only once while it is unchanged" "" "$(up_args)"
+git -C "$KR" add db && git -C "$KR" commit -q -m "migration u"
+eq "committing that same file does not reset again" "" "$(up_args)"
+git -C "$KR" rm -q db/migrations/0003_u.sql && git -C "$KR" commit -q -m "drop u"
+eq "deleting a file under reset_when resets" "--reset" "$(up_args)"
+git -C "$KR" switch -q -c feature/acme-4-other
+eq "a branch switch resets" "--reset" "$(up_args)"
+check "and says from which branch" grep -qF "since the last up ran on feature/acme-4-reset, not feature/acme-4-other" "$T/up-err"
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "release clears the record, so the next up resets" "--reset" "$(up_args)"
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "a reset the caller passes is not added twice" "--reset" "$(up_args --reset)"
+check "and up says it is already there" grep -qF "and stack.reset (--reset) is already in the arguments" "$T/up-err"
+(cd "$KR" && $K stack up >/dev/null 2>&1)
+echo "create table v ();" >"$KR/db/migrations/0004_v.sql"
+out=$(cd "$KR" && $K stack up 2>&1 >/dev/null)
+check "up on a running stack says a reset is due rather than start one" grep -qF "it needs stack.reset (--reset), since files matching" <<<"$out"
+(cd "$KR" && $K stack down >/dev/null)
+eq "and leaves the record for the next start to reset" "--reset" "$(up_args)"
+# A start held back until $T/serve exists, so the up gives up on it every time.
+if err=$(cd "$KR" && STACK_SERVE_AFTER="$T/serve" KEEL_STACK_TIMEOUT=0 $K stack up 2>&1); then fail "an up that gives up before the stack serves fails"; else pass "an up that gives up before the stack serves fails"; fi
+check "and says the stack is still starting" grep -qF "did not serve in time and is still running" <<<"$err"
+echo "create table w ();" >"$KR/db/migrations/0005_w.sql"
+touch "$T/serve"
+(cd "$KR" && $K stack up >/dev/null 2>&1) || fail "up waits for a stack started by an up that gave up"
+(cd "$KR" && $K stack down >/dev/null)
+eq "the up that sees it serve records the tree as it was started, so the file added while it booted still resets" "--reset" "$(up_args)"
+eq "a stack that served through a later up is not reset again" "" "$(up_args)"
+echo "create table x ();" >"$KR/db/migrations/0006_x.sql"
+(cd "$KR" && STACK_FAIL=1 $K stack up >/dev/null 2>&1) && fail "up fails when the stack dies before it serves"
+eq "a start that dies before it serves leaves its reset to the next up" "--reset" "$(up_args)"
+rm "$KR/db/migrations/0005_w.sql" "$KR/db/migrations/0006_x.sql"
+acme_config 'stack.reset = "--reset"' 'stack.reset_when = "../outside/**"'
+: >"$T/stack-runs"
+res=$(cd "$KR" && $K stack up 2>&1; echo "exit $?")
+eq "a reset_when git cannot match fails up, starting nothing" "exit 1|1|" \
+  "$(tail -1 <<<"$res")|$(grep -cF "stack.reset_when (../outside/**) is not a path git can match" <<<"$res")|$(cat "$T/stack-runs")"
+acme_config 'stack.reset_when = "db/migrations/**"'
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "with no stack.reset, nothing is added even to a first up" "" "$(up_args)"
+acme_config 'stack.reset = "--reset"' 'stack.bogus = "x"'
+: >"$T/stack-runs"
+res=$(cd "$KR" && $K stack up 2>&1; echo "exit $?")
+eq "a config keel cannot read fails up with its message, starting nothing" \
+  "exit 1|1|" "$(tail -1 <<<"$res")|$(grep -cF "$REPOS/acme.toml: stack.bogus: unknown key" <<<"$res")|$(cat "$T/stack-runs")"
+acme_config
+# Back to the pool, so later sections have trees to lease.
+rm "$KR/db/migrations/0004_v.sql"
+jq -n --arg p "$KR" '{hook_event_name:"WorktreeRemove",worktree_path:$p}' | $K hook worktree-remove >/dev/null 2>&1
+eq "the reset tree goes back to the pool" "available" "$(lease_status "$ACME" "$KR")"
+
 section "e2e"
 if err=$(cd "$ACME" && STACK_NO_PORTS=1 $K e2e true 2>&1); then fail "e2e refuses a stack that names no ports"; else pass "e2e refuses a stack that names no ports"; fi
 check "and says why" grep -q "named no ports" <<<"$err"
@@ -643,6 +720,29 @@ if err=$(cd "$ACME" && $K e2e true 2>&1); then fail "e2e refuses a tree without 
 check "and says why" grep -q "no @playwright/test" <<<"$err"
 if err=$(cd "$ACME" && $K e2e -e NOEQUALS true 2>&1); then fail "e2e refuses an -e without a value"; else pass "e2e refuses an -e without a value"; fi
 check "and says how to use it" grep -q "usage: keel e2e" <<<"$err"
+# A runner that logs where it ran, each argument it got and E, and exits with
+# E2E_EXIT; run from a subdirectory, so running from the top shows.
+printf '#!/bin/sh\n{ pwd; echo "$#"; for a; do echo "[$a]"; done; echo "E=$E"; } >"%s"\nexit "${E2E_EXIT:-0}"\n' "$T/e2e-ran" >"$T/e2e-run"
+chmod +x "$T/e2e-run"
+acme_config "e2e.run = \"$T/e2e-run --project=chromium {spec}\""
+mkdir -p "$ACME/e2e"
+(cd "$ACME/e2e" && $K e2e -e E=1 'flows/sign in.spec.ts' >/dev/null 2>&1) || fail "e2e runs e2e.run" "$(cat "$T/e2e-ran" 2>/dev/null)"
+eq "e2e runs e2e.run from the tree's top, the spec filled in as one word, with the -e values" \
+  "$(printf '%s\n' "$ACME" 2 "[--project=chromium]" "[flows/sign in.spec.ts]" "E=1")" "$(cat "$T/e2e-ran")"
+(cd "$ACME" && $K e2e >/dev/null 2>&1) || fail "e2e runs e2e.run with no spec"
+eq "with no spec, {spec} is empty" "$(printf '%s\n' "$ACME" 1 "[--project=chromium]" "E=")" "$(cat "$T/e2e-ran")"
+eq "e2e exits as e2e.run does" "exit 3" "$(cd "$ACME" && E2E_EXIT=3 $K e2e >/dev/null 2>&1; echo "exit $?")"
+if err=$(cd "$ACME" && STACK_NO_PORTS=1 $K e2e 2>&1); then fail "e2e.run still needs a stack that names its ports"; else pass "e2e.run still needs a stack that names its ports"; fi
+check "and says why" grep -q "named no ports" <<<"$err"
+acme_config "e2e.run = \"$T/e2e-run\""
+if err=$(cd "$ACME" && $K e2e one.spec.ts 2>&1); then fail "a spec for an e2e.run with no {spec} fails"; else pass "a spec for an e2e.run with no {spec} fails"; fi
+check "and says why" grep -qF "e2e.run has no {spec} to fill" <<<"$err"
+acme_config "e2e.run = \"$T/e2e-run {spec}\"" 'e2e.bogus = "x"'
+rm -f "$T/e2e-ran"
+if err=$(cd "$ACME" && $K e2e 2>&1); then fail "a config keel cannot read fails e2e"; else pass "a config keel cannot read fails e2e"; fi
+check "with its message, running nothing" bash -c '[[ ! -e "$1" ]] && grep -qF "acme.toml: e2e.bogus: unknown key" <<<"$2"' _ "$T/e2e-ran" "$err"
+acme_config
+rmdir "$ACME/e2e"
 
 section "git guard"
 # A clone of its own, so moving HEAD between branches leaves ACME alone.

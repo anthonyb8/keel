@@ -49,10 +49,10 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `stack.url` | command | prints the URL the stack serves |
 | `stack.ports` | command | prints the stack's ports, one `name port` per line |
 | `stack.release` | command | frees what the stack keeps after it stops |
-| `stack.reset` | command | added to `stack.run` on a tree's first start and after a `reset_when` path changes |
-| `stack.reset_when` | string | the paths whose change needs a reset |
-| `stack.sign_in` | string | how to sign in, printed with the URL |
-| `e2e.run` | command | runs the browser tests, or the one `{spec}` |
+| `stack.reset` | command | added to `stack.run` on a tree's first up, after a branch switch and after a `reset_when` path changes, such as `--reset` |
+| `stack.reset_when` | string | one git `:(glob)` pathspec for the paths whose change needs a reset, such as `supabase/migrations/**` |
+| `stack.sign_in` | string | how to sign in, printed on its own line after the URL |
+| `e2e.run` | command | runs the browser tests, or the one `{spec}`, in place of keel's Playwright container |
 | `e2e.dir` | path | where the browser tests live |
 | `e2e.name` | string | how a spec file is named |
 | `e2e.login` | path | the file that signs a test in |
@@ -75,6 +75,7 @@ A repository no file matches, and every key a matched file leaves out, gets keel
 - `checks.fast` is `npm test` when `package.json` has a `test` script.
 - `provision.run` is `npm ci` when the tree has a `package-lock.json`, skipped while the lockfile and Node are unchanged since the last install.
 - No stack, no rules and no Linear team: `keel stack up` and `keel linear` fail saying what to add.
+- No `e2e.run`: `keel e2e` runs Playwright in keel's container.
 
 ## Rules
 
@@ -101,6 +102,34 @@ The brief ends with which checks ran, each one's exit, and whether it ran now, w
 
 Which tests a diff reaches is the repository's call, made by its own commands, and keel adds no selection of its own.
 A selector should fail safe to a full run when it cannot tell.
+
+## keel stack and keel e2e
+
+`keel stack up` runs `stack.run` from the tree's top, detached, adding its own arguments, and waits until the URL `stack.url` prints answers.
+It prints that URL, then `stack.sign_in` as a line of its own, `sign in: ...`, when the config sets one.
+
+With `stack.reset` set, `up` adds it to `stack.run` when the stack's database needs rebuilding, and says why on stderr:
+
+- the tree has no record of an earlier `up`, as on its first one;
+- the branch differs from the one the last `up` ran on;
+- a file matching `stack.reset_when` changed since the last `up`: added, edited or deleted, committed or not, untracked included, ignored files left out.
+
+Each `up` that starts the stack notes the branch, HEAD and a hash of the files `stack.reset_when` matches as it starts, and once the stack serves, whichever `up` sees it, that note becomes the record, `keel-stack/up` in the tree's git dir, so a start that never served records nothing and a file changed while the stack boots still counts as changed.
+`keel stack release`, which every return of a tree to the pool runs, deletes it, so a tree leased again starts as new, though a pool tree keeps its git dir.
+`keel stack down` keeps it.
+An `up` that finds the stack already running starts nothing, and says so when a reset is due.
+A caller that passes `stack.reset` itself, as `/keel-review` does, never gets it twice.
+Without `stack.reset_when` only the first `up` and a branch switch reset, and without `stack.reset` nothing is ever added.
+
+`stack.reset_when` is one git pathspec with `:(glob)` magic, matched against paths from the tree's top: `*` stays inside one directory, `**/` spans any number of them, and a trailing `/**` matches every file at any depth below, so `supabase/migrations/**` matches `supabase/migrations/0001_init.sql` and `supabase/migrations/seed/data.sql` alike.
+
+`keel e2e [-e NAME=VALUE]... [spec]` runs `e2e.run` from the tree's top, with `{spec}` filled in with the spec shell-quoted, or with nothing when none is given, and each `NAME=VALUE` in its environment.
+A spec given to an `e2e.run` with no `{spec}` fails rather than run every test.
+Without `e2e.run` it runs a command, `npx playwright test` by default, in the Playwright image matching the tree's `@playwright/test`, on no network but the ports `stack.ports` names.
+Either way it first checks that `stack.ports` names a port, so a stack is running.
+
+A config keel cannot read fails `keel stack up` and `keel e2e` with its message, never read as no reset or no `e2e.run`; `keel stack release` warns and goes on, so a broken config never stops a tree's return.
+A `stack.reset_when` git cannot match, such as a path outside the tree, fails `keel stack up` too.
 
 ## keel ship and keel merge
 

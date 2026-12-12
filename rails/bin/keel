@@ -77,13 +77,19 @@
 #   keel eval <playbook> [--variant <keel checkout>] [-n <runs>]
 #                             blind evals of a playbook, installed keel against a variant; learning/eval.sh
 #   keel stack up [args]      start this tree's stack detached through the repo config's stack.run,
-#                             wait until stack.url serves, print it; args are added to stack.run
+#                             wait until stack.url serves, print it and stack.sign_in; args are added
+#                             to stack.run, and stack.reset too on the tree's first up, after a
+#                             branch switch, or once a stack.reset_when path has changed
 #   keel stack down           stop it
 #   keel stack release        free what the stack keeps after down, such as its database
 #   keel stack status         print its URL when it is running, fail when it is not
+#   keel e2e [-e NAME=VALUE]... [spec]
+#                             with the repo config's e2e.run, run it from the tree's top with {spec}
+#                             filled in and the NAME=VALUE pairs in its environment
 #   keel e2e [-e NAME=VALUE]... [command...]
-#                             run command (default: npx playwright test) in the Playwright image,
-#                             on no network but this tree's stack ports, relayed in through Unix sockets
+#                             without e2e.run, run command (default: npx playwright test) in the
+#                             Playwright image, on no network but this tree's stack ports, relayed in
+#                             through Unix sockets
 #   keel hook <name>          Claude Code hook entry point, event JSON on stdin:
 #                               context          SessionStart (the router and the repository's rules)
 #                                                and SubagentStart (its rules only)
@@ -377,23 +383,81 @@ stack_command() {
   echo "$cmd"
 }
 
+# The content of every file under the tree's top that the glob matches,
+# tracked or untracked but not ignored, as one hash, so an edit, a new file and
+# a deletion all change it, committed or not. The glob is a git pathspec with
+# :(glob) magic, so a trailing /** matches files at any depth below it. Fails
+# when git cannot read the glob, such as a path outside the tree.
+reset_fingerprint() { # reset_fingerprint <top> <glob>
+  (
+    cd "$1"
+    # A tracked file deleted from the tree has nothing to hash; leaving it out
+    # is what changes the hash.
+    git ls-files -z --cached --others --exclude-standard -- ":(glob)$2" | sort -zu |
+      { xargs -0r sha256sum 2>/dev/null || true; }
+  ) | sha256sum | cut -d' ' -f1
+}
+
+# Prints why the stack's next start needs stack.reset, or nothing when it does
+# not. The record the last up left says which branch it ran on, its HEAD, and
+# the fingerprint of the reset_when paths; stack_release deletes it, so a tree
+# back from the pool starts as new. A pool tree keeps its git dir, so no record
+# is not the same as a fresh checkout, and a plain marker would be wrong both
+# ways.
+reset_reason() { # reset_reason <record> <branch> <reset_when> <fingerprint>
+  local branch head paths
+  if [[ ! -f "$1" ]]; then
+    echo "this tree has no record of an earlier up"
+    return
+  fi
+  { read -r branch && read -r head && read -r paths; } <"$1" || true
+  if [[ "$branch" != "$2" ]]; then
+    echo "the last up ran on ${branch:-an unknown branch}, not $2"
+  elif [[ -n "$3" && "$paths" != "$4" ]]; then
+    echo "files matching $3 changed since the last up, at ${head:0:12}"
+  fi
+}
+
 # Starts the config's stack.run from the tree's top under setsid and nohup, so
 # it outlives the Claude session and the terminal that started it, and the
 # person can open it after the agent has finished. Ready means the URL
 # stack.url prints answers HTTP, since a stack that prints its URL can still be
-# minutes from serving.
+# minutes from serving. stack.reset is added to the command when reset_reason
+# gives a reason and the caller has not passed it already.
 stack_up() {
-  local dir="$1" top run url_cmd state url deadline
+  local dir="$1" top run url_cmd state url deadline reset reset_when sign_in branch fingerprint="" why
   shift
   top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $dir"
   run=$(stack_command "$top" run) || exit 1
   url_cmd=$(stack_command "$top" url) || exit 1
+  reset=$(config_get stack.reset "$top") || exit 1
+  reset_when=$(config_get stack.reset_when "$top") || exit 1
+  sign_in=$(config_get stack.sign_in "$top") || exit 1
   state=$(stack_state "$top")
+  branch=$(git -C "$top" rev-parse --abbrev-ref HEAD)
+  if [[ -n "$reset_when" ]]; then
+    fingerprint=$(reset_fingerprint "$top" "$reset_when") ||
+      die "stack.reset_when ($reset_when) is not a path git can match in $top"
+  fi
   mkdir -p "$state"
 
+  why=""
+  [[ -z "$reset" ]] || why=$(reset_reason "$state/up" "$branch" "$reset_when" "$fingerprint")
   if stack_alive "$state"; then
     echo "keel: the stack is already running" >&2
+    [[ -z "$why" ]] || echo "keel: it needs stack.reset ($reset), since $why: \`keel stack down\` and up again add it" >&2
   else
+    # The tree as this start sees it, recorded as up once the stack serves,
+    # whichever up sees that: a start that fails leaves the next up deciding
+    # as this one did, and a file changed while the stack boots still counts
+    # as changed.
+    printf '%s\n%s\n%s\n' "$branch" "$(git -C "$top" rev-parse HEAD)" "$fingerprint" >"$state/up.next"
+    if [[ -n "$why" && " $* " == *" $reset "* ]]; then
+      echo "keel: $why, and stack.reset ($reset) is already in the arguments" >&2
+    elif [[ -n "$why" ]]; then
+      echo "keel: adding stack.reset ($reset), since $why" >&2
+      run+=" $reset"
+    fi
     (
       cd "$top"
       # The arguments are added to the command as words of their own.
@@ -420,7 +484,9 @@ stack_up() {
     sleep 2
   done
   echo "$url" >"$state/url"
+  [[ ! -f "$state/up.next" ]] || mv "$state/up.next" "$state/up"
   echo "$url"
+  [[ -z "$sign_in" ]] || echo "sign in: $sign_in"
   echo "log: $state/log" >&2
 }
 
@@ -440,7 +506,7 @@ stack_down() {
     if stack_alive "$state"; then kill -KILL -- "-$pid" 2>/dev/null || true; fi
     echo "stopped the stack in $(git -C "$1" rev-parse --show-toplevel)"
   fi
-  rm -f "$state/pid" "$state/url"
+  rm -f "$state/pid" "$state/url" "$state/up.next"
 }
 
 # Frees what the stack keeps after `stack down` on purpose, such as a local
@@ -451,6 +517,8 @@ stack_down() {
 stack_release() {
   local top release code=0
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  # Whatever the release frees, the next up starts the tree as new.
+  rm -f "$(stack_state "$top")"/{up,up.next}
   if ! release=$(config_get stack.release "$top"); then
     echo "keel: the repo config for $top cannot be read, so its stack was not released" >&2
     return 0
@@ -476,30 +544,49 @@ stack_status() {
   fi
 }
 
-# Runs a command in the Playwright image matching the tree's @playwright/test,
-# in a container on `--network none`. The browser on the host's network sees
-# every Docker interface come and go and aborts in-flight requests with
-# ERR_NETWORK_CHANGED; in a namespace of its own it sees only `lo`. The ports
-# the config's stack.ports prints are relayed in through Unix sockets in a
-# directory both sides mount, so the app keeps the URLs it was configured with.
+# Runs the repository's browser tests against the tree's running stack. With
+# the config's e2e.run they run as it says, from the tree's top, with {spec}
+# filled in shell-quoted, or empty when no spec is given.
+#
+# Without it, a command runs in the Playwright image matching the tree's
+# @playwright/test, in a container on `--network none`. The browser on the
+# host's network sees every Docker interface come and go and aborts in-flight
+# requests with ERR_NETWORK_CHANGED; in a namespace of its own it sees only
+# `lo`. The ports the config's stack.ports prints are relayed in through Unix
+# sockets in a directory both sides mount, so the app keeps the URLs it was
+# configured with.
+#
 # KEEL_E2E_STACK names another tree whose running stack to drive, so a
 # checkout without a stack of its own tests against it without writing there.
 e2e() {
-  local env=() ports=() top ports_cmd port version image name dir code=0
+  local vars=() env=() ports=() top run spec="" ports_cmd port version image name dir code=0
   while [[ "${1:-}" == -e ]]; do
-    [[ "${2:-}" == *=* ]] || die "usage: keel e2e [-e NAME=VALUE]... [command...]"
+    [[ "${2:-}" == *=* ]] || die "usage: keel e2e [-e NAME=VALUE]... [spec | command...]"
+    vars+=("$2")
     env+=(-e "$2")
     shift 2
   done
   [[ "${1:-}" == -- ]] && shift
-  (($#)) || set -- npx playwright test
 
   top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $PWD"
+  run=$(config_get e2e.run "$top") || exit 1
   ports_cmd=$(stack_command "$top" ports) || exit 1
   while read -r _ port; do
     [[ "$port" =~ ^[0-9]+$ ]] && ports+=("$port")
   done < <(cd "${KEEL_E2E_STACK:-$top}" && bash -c "$ports_cmd")
   ((${#ports[@]})) || die "stack.ports named no ports for ${KEEL_E2E_STACK:-$top}; has its stack started there?"
+
+  if [[ -n "$run" ]]; then
+    (($# <= 1)) || die "usage: keel e2e [-e NAME=VALUE]... [spec]: e2e.run is set, so it takes one spec, not a command"
+    if (($#)); then
+      [[ "$run" == *'{spec}'* ]] || die "e2e.run has no {spec} to fill, so it cannot run the spec $1: $run"
+      spec=$(printf '%q' "$1")
+    fi
+    (cd "$top" && env "${vars[@]}" bash -c "${run//'{spec}'/"$spec"}") || code=$?
+    return "$code"
+  fi
+
+  (($#)) || set -- npx playwright test
   version=$(jq -r .version "$top/node_modules/@playwright/test/package.json" 2>/dev/null) ||
     die "no @playwright/test installed in $top"
   image="mcr.microsoft.com/playwright:v$version-noble"

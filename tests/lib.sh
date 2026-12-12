@@ -135,7 +135,9 @@ make_fixture() {
   mkdir -p "$REPOS"
   echo 'ACME RULE: bring the app up with `keel stack up`.' >"$REPOS/acme.md"
   # A stack that serves a directory on $STACK_PORT, or fails at once when
-  # STACK_FAIL is set, so `keel stack` can be driven without a real app.
+  # STACK_FAIL is set, so `keel stack` can be driven without a real app. run
+  # logs the arguments it was given to $T/stack-runs, one start per line, and
+  # when STACK_SERVE_AFTER names a file, serves only once that file exists.
   # release logs the tree it ran in to $T/released, or exits 2, "nothing to
   # release", when STACK_NO_RELEASE is set.
   STACK="$T/acme-stack"
@@ -143,7 +145,10 @@ make_fixture() {
 #!/bin/sh
 case "$1" in
 run)
+  shift
+  echo "$*" >>"$T/stack-runs"
   [ -n "${STACK_FAIL:-}" ] && { echo "stack broke"; exit 1; }
+  while [ -n "${STACK_SERVE_AFTER:-}" ] && [ ! -e "$STACK_SERVE_AFTER" ]; do sleep 0.1; done
   exec python3 -m http.server "$STACK_PORT" --bind 127.0.0.1 ;;
 url) echo "http://127.0.0.1:$STACK_PORT/" ;;
 release) [ -n "${STACK_NO_RELEASE:-}" ] && exit 2; pwd >>"$T/released" ;;
