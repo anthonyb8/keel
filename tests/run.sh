@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercises keel end to end against throwaway repositories, a throwaway
-# treehouse pool and a throwaway pack, under a temporary HOME seeded with a
+# treehouse pool and a throwaway repo config, under a temporary HOME seeded with a
 # fake harness install, so nothing on the machine is touched. Needs bash, git,
 # jq, curl, python3 and treehouse; no Claude calls: a stub stands in for claude.
 #
@@ -96,6 +96,23 @@ echo stale >"$HOME/.keel/claude/VOICE.md.tmp" && mv "$HOME/.keel/claude/VOICE.md
 "$ROOT/install.sh" >/dev/null
 eq "a link replaced with a file is relinked" "$HOME/.keel/you/VOICE.md" "$(readlink "$HOME/.keel/claude/VOICE.md")"
 eq "and the file is kept as .bak" "stale" "$(cat "$HOME/.keel/claude/VOICE.md.bak")"
+# One skill of yours named like keel's in each of method/, trust/ and learning/.
+clash=(method/skills/keel-spec trust/skills/keel-verify learning/skills/keel-reflect)
+mkdir -p "$HOME/.keel/you/skills/mine"
+echo "# mine" >"$HOME/.keel/you/skills/mine/SKILL.md"
+for c in "${clash[@]}"; do
+  mkdir -p "$HOME/.keel/you/skills/${c##*/}"
+  echo "# not keel's" >"$HOME/.keel/you/skills/${c##*/}/SKILL.md"
+done
+err=$("$ROOT/install.sh" 2>&1 >/dev/null)
+eq "install links a skill of your own from ~/.keel/you/skills" "$HOME/.keel/you/skills/mine" "$(readlink "$HOME/.keel/claude/skills/mine")"
+eq "but never over one of keel's, from method/, trust/ or learning/" \
+  "$(for c in "${clash[@]}"; do echo "$HOME/.keel/current/$c"; done)" \
+  "$(for c in "${clash[@]}"; do readlink "$HOME/.keel/claude/skills/${c##*/}"; done)"
+check "and says it left yours out" grep -qx "skipped  $HOME/.keel/you/skills/keel-spec: keel has a skill of that name" <<<"$err"
+rm -r "$HOME/.keel/you/skills"
+"$ROOT/install.sh" >/dev/null
+check "a skill of yours you remove loses its link" test ! -L "$HOME/.keel/claude/skills/mine"
 
 section "your own files"
 YOU="$HOME/.keel/you"
@@ -111,6 +128,13 @@ out=$("$ROOT/install.sh" --check)
 check "--check names a file gone from ~/.keel/you MISSING" grep -qx "MISSING: $YOU/OPINIONS.md, which \`keel init\` makes" <<<"$out"
 "$ROOT/install.sh" >/dev/null
 check "and install writes it again" cmp "$ROOT/templates/you/OPINIONS.md" "$YOU/OPINIONS.md"
+check "install copies the repo config example into ~/.keel/you/repos" cmp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/example.toml"
+rm "$YOU/repos/example.toml"
+echo 'match = []' >"$YOU/repos/mine.toml"
+"$ROOT/install.sh" >/dev/null
+eq "a repos dir you already have is kept as it is" "mine.toml" "$(ls "$YOU/repos")"
+check "and --check does not ask for the example back" "$ROOT/install.sh" --check
+rm "$YOU/repos/mine.toml" && cp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/"
 
 section "settings merge"
 live="$YOU/settings.json"
@@ -237,31 +261,136 @@ check "keel help succeeds" "$K" help
 check "and documents keel claude" grep -q "keel claude \[args\]" <<<"$("$K" help)"
 refute "an unknown verb fails" "$K" nope
 
-section "pack and base"
+section "base and protected"
 make_fixture
-eq "a repo a pack in harness's packs dir matches resolves to it" "$PACK" "$(readlink -f "$($K pack "$ACME")")"
-eq "a repo no pack matches resolves to nothing" "" "$($K pack "$OTHER")"
-eq "a directory outside git resolves to nothing" "" "$($K pack "$T")"
-eq "KEEL_PACKS points keel at another packs dir" "" "$(KEEL_PACKS="$T/nopacks" $K pack "$ACME")"
-eq "base comes from the pack" "develop" "$($K base "$ACME")"
-eq "no pack, no base" "" "$($K base "$OTHER")"
-eq "a pack repo without the pack's base falls back to its default" "" "$($K base "$SITE")"
-echo release >"$PACK/protected"
-eq "the base, the default branch and the pack's list are protected" "$(printf 'develop\nmain\nrelease')" "$($K protected "$ACME")"
-eq "a repo without the pack's list protects its default" "main" "$($K protected "$OTHER")"
-rm "$PACK/protected"
+eq "the base comes from the repo config" "develop" "$($K base "$ACME")"
+eq "with no config, the base is the default branch" "main" "$($K base "$OTHER")"
+eq "a repo without the config's base falls back to its default" "main" "$($K base "$SITE")"
+acme_config 'branches.protected = ["release"]'
+eq "the base, the default branch and the config's list are protected" "$(printf 'develop\nmain\nrelease')" "$($K protected "$ACME")"
+eq "a repo with no config protects its default" "main" "$($K protected "$OTHER")"
+# A gate checkout is a clone of its own, not a worktree of the main checkout,
+# and gets the same config through its origin.
+GATE="$T/no-mistakes/worktrees/acme"
+git clone -q "$T/remotes/acme/app" "$GATE"
+eq "a clone that is no worktree of another checkout gets the same base and list" "develop|develop main release" \
+  "$($K base "$GATE")|$($K protected "$GATE" | paste -sd' ')"
+acme_config
+eq "harness's packs are never read, whether a repo config matches or not" "develop|develop main|main|main" \
+  "$($K base "$ACME")|$($K protected "$ACME" | paste -sd' ')|$($K base "$OTHER")|$($K protected "$OTHER" | paste -sd' ')"
+echo 'match = [' >"$REPOS/broken.toml"
+for c in base protected; do
+  res=$($K "$c" "$ACME" 2>&1; echo "exit $?")
+  eq "with a broken config, keel $c fails naming the file, printing no branch" "exit 1|keel: $REPOS/broken.toml: not valid TOML" \
+    "$(tail -1 <<<"$res")|$(head -1 <<<"$res" | cut -d: -f1-3)"
+done
+rm "$REPOS/broken.toml"
+
+section "repo config"
+cat >"$REPOS/acme.toml" <<'TOML'
+match = ["*/remotes/acme/*"]
+[branches]
+base = "develop"
+protected = ["release"]
+merge = { develop = "squash", "release/1.0" = "commit" }
+TOML
+eq "a repo a config file matches gets its base" "develop" "$($K config branches.base "$ACME")"
+eq "its protected list adds the base and the default branch" "$(printf 'develop\nmain\nrelease')" "$($K config branches.protected "$ACME")"
+eq "--sources names the file a value came from" "branches.base = \"develop\"  # $REPOS/acme.toml" "$($K config branches.base --sources "$ACME")"
+eq "a table prints as full key = value lines, quoting a key that is not bare" "$(printf 'branches.merge.develop = "squash"\nbranches.merge."release/1.0" = "commit"')" "$($K config branches.merge "$ACME")"
+eq "--json prints JSON for jq" "squash" "$($K config branches --json "$ACME" | jq -r '.merge.develop')"
+eq "a key the file leaves unset prints nothing" "" "$($K config stack.run "$ACME")"
+eq "and is null as JSON" "null" "$($K config stack.run --json "$ACME")"
+refute "a key that cannot exist fails" "$K" config stak.run "$ACME"
+eq "with no dir it reads the current directory" "develop" "$(cd "$ACME" && $K config branches.base)"
+eq "a repo without the file's base falls back to its default branch" \
+  "branches.base = \"main\"  # default, since origin has no develop" "$($K config branches.base --sources "$SITE")"
+out=$($K config --sources "$OTHER")
+eq "a repo no file matches shows every value as a default" "branches.base = \"main\"  # default|branches.protected = [\"main\"]  # default" "$(paste -sd'|' <<<"$out")"
+mkdir -p "$T/no-git"
+echo '{"scripts":{"test":"vitest"}}' >"$T/no-git/package.json"
+echo '{}' >"$T/no-git/package-lock.json"
+eq "the default fast check is npm test when package.json has a test script" "npm test" "$($K config checks.fast "$T/no-git")"
+eq "the default provision is npm ci when there is a lockfile" "npm ci" "$($K config provision.run "$T/no-git")"
+eq "with no origin/HEAD, main and master are both protected and there is no base" "main|master|" \
+  "$($K config branches.protected "$T/no-git" | paste -sd'|')|$($K config branches.base "$T/no-git")"
+printf 'match = ["*/remotes/acme/app"]\n[linear]\nteam = "APP"\n' >"$REPOS/0-app.toml"
+eq "the first file in name order wins, whole: nothing merges from the next" "APP|main" \
+  "$($K config linear.team "$ACME")|$($K config branches.base "$ACME")"
+rm "$REPOS/0-app.toml"
+# A real group glob against GitHub's own origin forms, ssh and https: the [/:]
+# class takes either separator and * crosses /.
+E="$T/endo-clone"
+git init -q -b main "$E"
+git -C "$E" commit -q --allow-empty -m root
+git -C "$E" update-ref refs/remotes/origin/main HEAD
+git -C "$E" update-ref refs/remotes/origin/development HEAD
+git -C "$E" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+printf 'match = ["*github.com[/:]endoox/*"]\n[branches]\nbase = "development"\n' >"$REPOS/endo.toml"
+git -C "$E" remote add origin git@github.com:endoox/app.git
+eq "a group glob matches an ssh GitHub origin" "development" "$($K config branches.base "$E")"
+git -C "$E" remote set-url origin https://github.com/endoox/app.git
+eq "and an https one" "development" "$($K config branches.base "$E")"
+git -C "$E" remote set-url origin git@github.com:endooxx/app.git
+eq "but not another owner whose name starts the same" "main" "$($K config branches.base "$E")"
+rm "$REPOS/endo.toml"
+printf '[stak]\nrun = "x"\n' >>"$REPOS/acme.toml"
+refute "a misspelt section fails every lookup" "$K" config branches.base "$ACME"
+check "naming the file and the key" grep -qx "keel: $REPOS/acme.toml: stak: unknown key" <<<"$($K config "$ACME" 2>&1)"
+refute "even in a repo the file does not match" "$K" config "$OTHER"
+sed -i '/^\[stak\]/,$d' "$REPOS/acme.toml"
+sed -i 's/^base = "develop"/base = 1/' "$REPOS/acme.toml"
+check "a wrong type fails, naming the key" grep -qx "keel: $REPOS/acme.toml: branches.base: should be a string" <<<"$($K config "$ACME" 2>&1)"
+sed -i 's/^base = 1/base = "develop"/' "$REPOS/acme.toml"
+echo 'match = [' >"$REPOS/broken.toml"
+check "a file that is not TOML fails every lookup, naming it" grep -q "keel: $REPOS/broken.toml: not valid TOML" <<<"$($K config "$OTHER" 2>&1)"
+rm "$REPOS/broken.toml"
+
+configcheck() { (cd "$ACME" && $K config check "$@"); }
+eq "check passes a matched file the tree satisfies" "$REPOS/acme.toml: ok" "$(configcheck)"
+printf '[repo]\ntesting = "docs/testing.md"\n' >>"$REPOS/acme.toml"
+refute "check fails on a [repo] path the tree does not have" configcheck
+check "naming the key" grep -q "acme.toml: repo.testing: docs/testing.md does not exist" <<<"$(configcheck)"
+mkdir -p "$ACME/docs" && touch "$ACME/docs/testing.md"
+check "and passes once it exists" configcheck
+cp "$REPOS/acme.toml" "$T/stak.toml" && printf '[stak]\nrun = "x"\n' >>"$T/stak.toml"
+check "check on a file fails on a misspelt key, naming it" grep -qx "$T/stak.toml: stak: unknown key" <<<"$(configcheck "$T/stak.toml")"
+refute "and exits non-zero" configcheck "$T/stak.toml"
+cat >"$T/bad.toml" <<'TOML'
+match = []
+rules = "gone.md"
+[checks]
+fast = "npm run lint && npm test"
+select = "node select.mjs {branch} ${HOME} {base}"
+[e2e]
+dir = "e2e"
+[repo]
+skills = { implement = ["style"] }
+TOML
+echo '{"scripts":{"test":"vitest"}}' >"$ACME/package.json"
+eq "check names every missing path, script, skill and unknown placeholder" "$(printf '%s\n' \
+  "$T/bad.toml: rules: gone.md is not beside the config file" \
+  "$T/bad.toml: checks.fast: runs npm script lint, which package.json does not have" \
+  "$T/bad.toml: checks.select: unknown placeholder {branch}; a command can use {base}, {pr} and {spec}" \
+  "$T/bad.toml: e2e.dir: e2e does not exist in $ACME" \
+  "$T/bad.toml: repo.skills.implement: no skill style in $ACME/.claude/skills")" "$(configcheck "$T/bad.toml")"
+eq "check in a repo no file matches says the defaults apply" "no config in $REPOS matches this repository; keel's defaults apply" "$(cd "$OTHER" && $K config check)"
+# The example sets every key, so it passing in a tree that has what it names
+# shows each key and type it documents is one keel accepts.
+EX="$T/example-tree"
+mkdir -p "$EX/e2e" "$EX/docs" "$EX/supabase" "$EX/.claude/skills/code-style" "$EX/.claude/skills/testing" "$T/example-repos"
+touch "$EX/e2e/login.ts" "$EX/docs/testing.md" "$EX/supabase/schema.sql" "$T/example-repos/example.md"
+echo '{"scripts":{"check":"x","gate":"x","start":"x"}}' >"$EX/package.json"
+cp "$ROOT/templates/you/repos/example.toml" "$T/example-repos/"
+eq "the shipped example passes check in a tree that has what it names" "$T/example-repos/example.toml: ok" "$(cd "$EX" && $K config check "$T/example-repos/example.toml")"
+rm -r "$ACME/docs" "$ACME/package.json"
+acme_config
 
 section "templates"
-mkdir -p "$PACK/templates"
-{ cat "$ROOT/templates/feature.md"; printf '\n## Acme review\n'; } >"$PACK/templates/feature.md"
-echo "# Acme RFC" >"$PACK/templates/rfc.md"
-eq "with no pack the core's template prints" "$(cat "$ROOT/templates/feature.md")" "$($K template feature "$OTHER")"
-eq "a pack's template replaces the core's" "$(cat "$PACK/templates/feature.md")" "$($K template feature "$ACME")"
-eq "a template the pack lacks falls back to the core's" "$(cat "$ROOT/templates/project.md")" "$($K template project "$ACME")"
-eq "no name lists the core's templates and the pack's, once each" "$(printf 'bug\nfeature\nproject\nrfc')" "$(cd "$ACME" && $K template)"
-refute "an unknown template fails" "$K" template nope "$ACME"
-refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/feature "$ACME"
-rm -r "$PACK/templates"
+eq "a template prints keel's own" "$(cat "$ROOT/templates/feature.md")" "$(cd "$ACME" && $K template feature)"
+eq "no name lists keel's templates" "$(printf 'bug\nfeature\nproject')" "$(cd "$ACME" && $K template)"
+refute "an unknown template fails" "$K" template nope
+refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/feature
 named=$(grep -rhoE 'keel template [a-z0-9-]+|`[a-z0-9-]+` template' "$ROOT/method" "$ROOT/rules" "$ROOT/templates" "$ROOT/README.md" |
   sed -E 's/keel template //; s/`([^`]*)` template/\1/' | sort -u)
 eq "every template the method and rules name exists" "" "$(for n in $named; do [[ -f "$ROOT/templates/$n.md" ]] || echo "$n"; done)"
@@ -269,20 +398,45 @@ eq "every template the method and rules name exists" "" "$(for n in $named; do [
 section "context hook"
 out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
 ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$out")
-check "SessionStart in an owned repo injects the rules" grep -q "ACME RULE" <<<"$ctx"
-check "and tells the session to run keel where the rules name harness" grep -qF 'where these rules name `harness <verb>`, run `keel <verb>`' <<<"$ctx"
+check "SessionStart in a repo a config matches injects the rules file it names" grep -q "ACME RULE" <<<"$ctx"
+check "headed with the rules file and the config file that names it" \
+  grep -qF "Rules for this repository, from ~/.keel/you/repos/acme.md, which its repo config $REPOS/acme.toml names." <<<"$ctx"
 check "and points at keel's CLAUDE.md, not harness's" grep -qF "~/.keel/claude/CLAUDE.md" <<<"$ctx"
+refute "with no note mapping harness verbs onto keel" grep -qF 'harness <verb>' <<<"$ctx"
+eq "and ends with the config's facts, only those it sets" "$(printf '%s\n' "Facts from $REPOS/acme.toml, as \`keel config\` prints them:" \
+  "- base: develop" "- protected branches: develop, main")" "$(sed -n '/^Facts from /,$p' <<<"$ctx")"
+acme_config 'checks.fast = "npm run check"' 'stack.sign_in = "admin, see .env"' 'e2e.run = "npx playwright test {spec}"' \
+  'repo.roles = ["admin"]' 'repo.testing = "docs/testing.md"'
+out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
+eq "the facts are the checks, sign-in, e2e runner and [repo] paths when set" "$(printf '%s\n' "- base: develop" "- protected branches: develop, main" \
+  "- checks.fast: npm run check" "- stack.sign_in: admin, see .env" "- e2e.run: npx playwright test {spec}" "- repo.testing: docs/testing.md")" \
+  "$(jq -r .hookSpecificOutput.additionalContext <<<"$out" | sed -n '/^Facts from /,$p' | tail -n +2)"
+acme_config
+out=$(jq -n --arg c "$GATE" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
+check "a gate checkout, no worktree of ACME, gets the same rules" grep -q "ACME RULE" <<<"$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+mv "$REPOS/acme.md" "$T/acme.md"
+out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
+check "a rules file that is missing is named, so the session knows it has none" \
+  grep -qF "names the rules file acme.md, which ~/.keel/you/repos does not have" <<<"$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+mv "$T/acme.md" "$REPOS/acme.md"
 eq "SessionStart output names its event" "SessionStart" "$(jq -r .hookSpecificOutput.hookEventName <<<"$out")"
 out=$(jq -n --arg c "$ACME" '{hook_event_name:"SubagentStart",cwd:$c}' | $K hook context)
 eq "SubagentStart output names its event" "SubagentStart" "$(jq -r .hookSpecificOutput.hookEventName <<<"$out")"
 sub=$(jq -r .hookSpecificOutput.additionalContext <<<"$out")
-check "a subagent gets the pack's rules too" grep -q "ACME RULE" <<<"$sub"
+check "a subagent gets the rules too" grep -q "ACME RULE" <<<"$sub"
 refute "but not the router, so it never routes a task of its own" grep -qF "$(head -1 "$ROOT/method/router.md")" <<<"$sub"
 check "it is told to follow its brief instead" grep -q "follow your brief" <<<"$sub"
 router=$(cat "$ROOT/method/router.md")
 check "a main session gets the router, whole" test "${ctx#*"$router"}" != "$ctx"
 out=$(jq -n --arg c "$OTHER" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
-eq "an unowned repo gets the router and no pack rules" "$(cat "$ROOT/method/router.md")" "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+eq "a repo no config matches gets the router and no rules" "$(cat "$ROOT/method/router.md")" "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+echo 'match = [' >"$REPOS/broken.toml"
+res=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context; echo "exit $?")
+ctx=$(sed '$d' <<<"$res" | jq -r .hookSpecificOutput.additionalContext)
+eq "with a broken config a session still starts, with the router" "exit 0|true" "$(tail -1 <<<"$res")|$([[ "$ctx" == "$(cat "$ROOT/method/router.md")"* ]] && echo true)"
+check "told why it has no rules, naming the file" grep -qF "so this session has no repository rules and keel's commands here fail until it is fixed: $REPOS/broken.toml: not valid TOML" <<<"$ctx"
+refute "and given none" grep -q "ACME RULE" <<<"$ctx"
+rm "$REPOS/broken.toml"
 
 worktree_create() { # worktree_create <repo> <name>: the hook's own output and exit
   jq -n --arg c "$1" --arg n "$2" '{hook_event_name:"WorktreeCreate",cwd:$c,name:$n}' | $K hook worktree-create
@@ -311,19 +465,48 @@ section "worktree create"
 create P "$ACME" feature/acme-1-thing
 check "a new name leases a pool tree" test -d "$P"
 eq "the tree is on a branch of that name" "feature/acme-1-thing" "$(git -C "$P" rev-parse --abbrev-ref HEAD)"
-eq "the tree is cut from the pack's base" "$DEVELOP" "$(git -C "$P" rev-parse HEAD)"
+eq "the tree is cut from the config's base" "$DEVELOP" "$(git -C "$P" rev-parse HEAD)"
 eq "the lease is held by keel, not claude" "keel:feature/acme-1-thing" "$(holder "$ACME" "$P")"
 create P2 "$ACME" feature/acme-1-thing
 eq "the same name again resumes the same tree" "$P" "$P2"
 eq "resuming leases nothing new" "1" "$( (cd "$ACME" && treehouse status --json) | jq '[.[] | select(.status == "leased")] | length')"
 
 create Q "$OTHER" feature/plain
-eq "with no pack the tree is cut from the default branch" "$(git -C "$OTHER" rev-parse origin/main)" "$(git -C "$Q" rev-parse HEAD)"
+eq "with no config the tree is cut from the default branch" "$(git -C "$OTHER" rev-parse origin/main)" "$(git -C "$Q" rev-parse HEAD)"
 create S "$SITE" feature/site-1
-eq "a pack repo without the pack's base leases off its default" "$(git -C "$SITE" rev-parse origin/main)" "$(git -C "$S" rev-parse HEAD)"
+eq "a repo without the config's base leases off its default" "$(git -C "$SITE" rev-parse origin/main)" "$(git -C "$S" rev-parse HEAD)"
 
 refute "a directory outside git is refused" worktree_create "$T" anything
+echo 'match = [' >"$REPOS/broken.toml"
+res=$(worktree_create "$ACME" feature/broken 2>&1; echo "exit $?")
+eq "with a broken config no tree is leased, and keel says why" "exit 1|keel: $REPOS/broken.toml: not valid TOML|false" \
+  "$(tail -1 <<<"$res")|$(head -1 <<<"$res" | cut -d: -f1-3)|$(git -C "$ACME" rev-parse --verify --quiet refs/heads/feature/broken >/dev/null && echo true || echo false)"
+rm "$REPOS/broken.toml"
 eq "a refused create prints no path" "" "$(worktree_create "$T" anything 2>/dev/null)"
+
+section "th"
+# th from rails/shell/keel.zsh, against a stub keel and a treehouse that logs
+# its arguments and prints a path, so the lease it would ask for is visible.
+TH="$T/th-stubs"
+mkdir -p "$TH"
+cat >"$TH/treehouse" <<SH
+#!/bin/sh
+echo "\$*" >>"$T/th-calls"
+echo "$T"
+SH
+th_run() { # th_run <keel base output> <keel base exit> -> th's exit and its output
+  # Like keel, it prints the base on stdout, or its error on stderr.
+  printf '#!/bin/sh\n[ "$1" = base ] || exit 9\nif [ %s = 0 ]; then echo "%s"; else echo "%s" >&2; fi\nexit %s\n' "$2" "$1" "$1" "$2" >"$TH/keel"
+  chmod +x "$TH/keel" "$TH/treehouse"
+  rm -f "$T/th-calls"
+  zsh -fc "source '$ROOT/rails/shell/keel.zsh'; PATH='$TH':\$PATH; th feature/t" 2>&1
+  echo "exit $?"
+}
+res=$(th_run develop 0)
+check "th leases off the base keel names" grep -qx -- "get --lease --lease-holder .* --branch feature/t --base develop" "$T/th-calls"
+res=$(th_run "keel: broken config" 1)
+eq "with a broken config th stops with keel's message and leases nothing" "keel: broken config|exit 1|no lease" \
+  "$(head -1 <<<"$res")|$(tail -1 <<<"$res")|$([[ -e "$T/th-calls" ]] && echo leased || echo "no lease")"
 
 section "default provision"
 # Stand-ins for npm, which counts its installs, and node, whose version the
@@ -340,11 +523,17 @@ check "under harness's stamp, so neither system reinstalls the other's tree" tes
 echo '{"v":2}' >"$T/npm-tree/package-lock.json"
 eq "a changed lockfile installs again" "2" "$(installs)"
 eq "a changed Node installs again" "3" "$(NODE_VERSION=v2 installs)"
-printf '#!/bin/sh\necho pack >.provisioned\n' >"$PACK/provision"
-chmod +x "$PACK/provision"
-$K provision "$ACME"
-eq "a pack's provision script runs in the tree" "pack" "$(cat "$ACME/.provisioned" 2>/dev/null)"
-rm "$PACK/provision" "$ACME/.provisioned"
+# A lockfile in ACME, so a provision.run that ran npm ci instead would count.
+echo '{}' >"$ACME/package-lock.json"
+acme_config 'provision.run = "pwd >>.provisioned"'
+mkdir -p "$ACME/sub"
+calls=$(wc -l <"$T/npm-calls" | tr -d ' ')
+$K provision "$ACME/sub"
+$K provision "$ACME/sub"
+eq "the config's provision.run replaces npm ci, runs from the tree's top, and runs every time" "$ACME|$ACME|$calls" \
+  "$(paste -sd'|' "$ACME/.provisioned" 2>/dev/null)|$(wc -l <"$T/npm-calls" | tr -d ' ')"
+acme_config
+rm -r "$ACME/sub" "$ACME/.provisioned" "$ACME/package-lock.json"
 rm "$T/stubs/npm" "$T/stubs/node"
 
 section "worktree remove and re-create"
@@ -427,7 +616,9 @@ check "and up shows its log" grep -q "stack broke" <<<"$err"
 (cd "$KT" && $K stack up >/dev/null 2>&1)
 jq -n --arg p "$KT" '{hook_event_name:"WorktreeRemove",worktree_path:$p}' | $K hook worktree-remove >/dev/null 2>&1
 refute "removing the tree stops its stack" curl -s -o /dev/null "$out"
-refute "up refuses a repo with no stack script" bash -c "cd '$OTHER' && $K stack up"
+res=$(cd "$OTHER" && $K stack up 2>&1; echo "exit $?")
+eq "up refuses a repo whose config sets no stack.run, saying where to add it" \
+  "exit 1|keel: the repo config for $OTHER sets no stack.run: add it under [stack] in its file in ~/.keel/you/repos" "$(tail -1 <<<"$res")|$(head -1 <<<"$res")"
 # A stack whose new session starts late, as on a loaded machine, is still
 # starting, not dead: setsid made slow takes the race out of chance.
 mkdir -p "$T/slow"
@@ -441,9 +632,86 @@ eq "up waits for a stack whose session starts late" "http://127.0.0.1:$STACK_POR
 section "stack release"
 : >"$T/released"
 (cd "$KT" && $K stack release >/dev/null 2>&1)
-check "release runs the pack's release in the tree" grep -qxF "$KT" "$T/released"
-eq "a stack with no release succeeds and says nothing" "exit 0" "$(cd "$KT" && STACK_NO_RELEASE=1 $K stack release 2>&1; echo "exit $?")"
-check "a repo no pack owns has nothing to release" bash -c "cd '$OTHER' && $K stack release"
+check "release runs the config's stack.release in the tree" grep -qxF "$KT" "$T/released"
+eq "a release that exits 2, having nothing to free, succeeds and says nothing" "exit 0" "$(cd "$KT" && STACK_NO_RELEASE=1 $K stack release 2>&1; echo "exit $?")"
+check "a repo whose config sets no stack.release has nothing to release" bash -c "cd '$OTHER' && $K stack release"
+
+section "stack reset"
+# The fixture's stack with a reset, the paths that need one and a sign-in.
+# up_args brings KR's stack up and down again and prints the arguments its
+# run was given, with up's stdout in $T/up-out and its stderr in $T/up-err.
+acme_config 'stack.reset = "--reset"' 'stack.reset_when = "db/migrations/**"' 'stack.sign_in = "admin@example.com, password in .env"'
+create KR "$ACME" feature/acme-4-reset
+up_args() { # up_args [up args]...
+  (cd "$KR" && $K stack up "$@" >"$T/up-out" 2>"$T/up-err") || fail "up starts the stack" "$(tail -1 "$T/up-err")"
+  (cd "$KR" && $K stack down >/dev/null)
+  tail -1 "$T/stack-runs"
+}
+eq "a tree's first up adds the reset" "--reset" "$(up_args)"
+check "and says why" grep -qF "keel: adding stack.reset (--reset), since this tree has no record of an earlier up" "$T/up-err"
+eq "up prints the sign-in on its own line after the URL" "$(printf '%s\n' "http://127.0.0.1:$STACK_PORT/" "sign in: admin@example.com, password in .env")" "$(cat "$T/up-out")"
+eq "a second up does not" "" "$(up_args)"
+mkdir -p "$KR/src" "$KR/db/migrations/2026"
+echo x >"$KR/src/app.js"
+git -C "$KR" add src/app.js && git -C "$KR" commit -q -m "app"
+eq "a commit outside reset_when does not reset" "" "$(up_args)"
+echo "create table t ();" >"$KR/db/migrations/2026/0002_t.sql"
+git -C "$KR" add db && git -C "$KR" commit -q -m "migration"
+eq "a commit adding a file at any depth under reset_when resets on the next up" "--reset" "$(up_args)"
+check "and says which paths changed" grep -qF "since files matching db/migrations/** changed since the last up" "$T/up-err"
+eq "and only that one" "" "$(up_args)"
+echo "create table u ();" >"$KR/db/migrations/0003_u.sql"
+eq "an uncommitted new file under reset_when resets" "--reset" "$(up_args)"
+eq "but only once while it is unchanged" "" "$(up_args)"
+git -C "$KR" add db && git -C "$KR" commit -q -m "migration u"
+eq "committing that same file does not reset again" "" "$(up_args)"
+git -C "$KR" rm -q db/migrations/0003_u.sql && git -C "$KR" commit -q -m "drop u"
+eq "deleting a file under reset_when resets" "--reset" "$(up_args)"
+git -C "$KR" switch -q -c feature/acme-4-other
+eq "a branch switch resets" "--reset" "$(up_args)"
+check "and says from which branch" grep -qF "since the last up ran on feature/acme-4-reset, not feature/acme-4-other" "$T/up-err"
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "release clears the record, so the next up resets" "--reset" "$(up_args)"
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "a reset the caller passes is not added twice" "--reset" "$(up_args --reset)"
+check "and up says it is already there" grep -qF "and stack.reset (--reset) is already in the arguments" "$T/up-err"
+(cd "$KR" && $K stack up >/dev/null 2>&1)
+echo "create table v ();" >"$KR/db/migrations/0004_v.sql"
+out=$(cd "$KR" && $K stack up 2>&1 >/dev/null)
+check "up on a running stack says a reset is due rather than start one" grep -qF "it needs stack.reset (--reset), since files matching" <<<"$out"
+(cd "$KR" && $K stack down >/dev/null)
+eq "and leaves the record for the next start to reset" "--reset" "$(up_args)"
+# A start held back until $T/serve exists, so the up gives up on it every time.
+if err=$(cd "$KR" && STACK_SERVE_AFTER="$T/serve" KEEL_STACK_TIMEOUT=0 $K stack up 2>&1); then fail "an up that gives up before the stack serves fails"; else pass "an up that gives up before the stack serves fails"; fi
+check "and says the stack is still starting" grep -qF "did not serve in time and is still running" <<<"$err"
+echo "create table w ();" >"$KR/db/migrations/0005_w.sql"
+touch "$T/serve"
+(cd "$KR" && $K stack up >/dev/null 2>&1) || fail "up waits for a stack started by an up that gave up"
+(cd "$KR" && $K stack down >/dev/null)
+eq "the up that sees it serve records the tree as it was started, so the file added while it booted still resets" "--reset" "$(up_args)"
+eq "a stack that served through a later up is not reset again" "" "$(up_args)"
+echo "create table x ();" >"$KR/db/migrations/0006_x.sql"
+(cd "$KR" && STACK_FAIL=1 $K stack up >/dev/null 2>&1) && fail "up fails when the stack dies before it serves"
+eq "a start that dies before it serves leaves its reset to the next up" "--reset" "$(up_args)"
+rm "$KR/db/migrations/0005_w.sql" "$KR/db/migrations/0006_x.sql"
+acme_config 'stack.reset = "--reset"' 'stack.reset_when = "../outside/**"'
+: >"$T/stack-runs"
+res=$(cd "$KR" && $K stack up 2>&1; echo "exit $?")
+eq "a reset_when git cannot match fails up, starting nothing" "exit 1|1|" \
+  "$(tail -1 <<<"$res")|$(grep -cF "stack.reset_when (../outside/**) is not a path git can match" <<<"$res")|$(cat "$T/stack-runs")"
+acme_config 'stack.reset_when = "db/migrations/**"'
+(cd "$KR" && $K stack release >/dev/null 2>&1)
+eq "with no stack.reset, nothing is added even to a first up" "" "$(up_args)"
+acme_config 'stack.reset = "--reset"' 'stack.bogus = "x"'
+: >"$T/stack-runs"
+res=$(cd "$KR" && $K stack up 2>&1; echo "exit $?")
+eq "a config keel cannot read fails up with its message, starting nothing" \
+  "exit 1|1|" "$(tail -1 <<<"$res")|$(grep -cF "$REPOS/acme.toml: stack.bogus: unknown key" <<<"$res")|$(cat "$T/stack-runs")"
+acme_config
+# Back to the pool, so later sections have trees to lease.
+rm "$KR/db/migrations/0004_v.sql"
+jq -n --arg p "$KR" '{hook_event_name:"WorktreeRemove",worktree_path:$p}' | $K hook worktree-remove >/dev/null 2>&1
+eq "the reset tree goes back to the pool" "available" "$(lease_status "$ACME" "$KR")"
 
 section "e2e"
 if err=$(cd "$ACME" && STACK_NO_PORTS=1 $K e2e true 2>&1); then fail "e2e refuses a stack that names no ports"; else pass "e2e refuses a stack that names no ports"; fi
@@ -452,13 +720,36 @@ if err=$(cd "$ACME" && $K e2e true 2>&1); then fail "e2e refuses a tree without 
 check "and says why" grep -q "no @playwright/test" <<<"$err"
 if err=$(cd "$ACME" && $K e2e -e NOEQUALS true 2>&1); then fail "e2e refuses an -e without a value"; else pass "e2e refuses an -e without a value"; fi
 check "and says how to use it" grep -q "usage: keel e2e" <<<"$err"
+# A runner that logs where it ran, each argument it got and E, and exits with
+# E2E_EXIT; run from a subdirectory, so running from the top shows.
+printf '#!/bin/sh\n{ pwd; echo "$#"; for a; do echo "[$a]"; done; echo "E=$E"; } >"%s"\nexit "${E2E_EXIT:-0}"\n' "$T/e2e-ran" >"$T/e2e-run"
+chmod +x "$T/e2e-run"
+acme_config "e2e.run = \"$T/e2e-run --project=chromium {spec}\""
+mkdir -p "$ACME/e2e"
+(cd "$ACME/e2e" && $K e2e -e E=1 'flows/sign in.spec.ts' >/dev/null 2>&1) || fail "e2e runs e2e.run" "$(cat "$T/e2e-ran" 2>/dev/null)"
+eq "e2e runs e2e.run from the tree's top, the spec filled in as one word, with the -e values" \
+  "$(printf '%s\n' "$ACME" 2 "[--project=chromium]" "[flows/sign in.spec.ts]" "E=1")" "$(cat "$T/e2e-ran")"
+(cd "$ACME" && $K e2e >/dev/null 2>&1) || fail "e2e runs e2e.run with no spec"
+eq "with no spec, {spec} is empty" "$(printf '%s\n' "$ACME" 1 "[--project=chromium]" "E=")" "$(cat "$T/e2e-ran")"
+eq "e2e exits as e2e.run does" "exit 3" "$(cd "$ACME" && E2E_EXIT=3 $K e2e >/dev/null 2>&1; echo "exit $?")"
+if err=$(cd "$ACME" && STACK_NO_PORTS=1 $K e2e 2>&1); then fail "e2e.run still needs a stack that names its ports"; else pass "e2e.run still needs a stack that names its ports"; fi
+check "and says why" grep -q "named no ports" <<<"$err"
+acme_config "e2e.run = \"$T/e2e-run\""
+if err=$(cd "$ACME" && $K e2e one.spec.ts 2>&1); then fail "a spec for an e2e.run with no {spec} fails"; else pass "a spec for an e2e.run with no {spec} fails"; fi
+check "and says why" grep -qF "e2e.run has no {spec} to fill" <<<"$err"
+acme_config "e2e.run = \"$T/e2e-run {spec}\"" 'e2e.bogus = "x"'
+rm -f "$T/e2e-ran"
+if err=$(cd "$ACME" && $K e2e 2>&1); then fail "a config keel cannot read fails e2e"; else pass "a config keel cannot read fails e2e"; fi
+check "with its message, running nothing" bash -c '[[ ! -e "$1" ]] && grep -qF "acme.toml: e2e.bogus: unknown key" <<<"$2"' _ "$T/e2e-ran" "$err"
+acme_config
+rmdir "$ACME/e2e"
 
 section "git guard"
 # A clone of its own, so moving HEAD between branches leaves ACME alone.
 G="$T/work/acme/guard"
 git clone -q "$T/remotes/acme/app" "$G"
 git -C "$G" branch -q feature/g
-echo release >"$PACK/protected"
+acme_config 'branches.protected = ["release"]'
 guard() { # guard <cwd> <command> -> deny, or nothing when the hook lets it through
   jq -n --arg c "$2" --arg d "$1" '{tool_input: {command: $c}, cwd: $d}' |
     $K hook git-guard | jq -r '.hookSpecificOutput.permissionDecision // empty'
@@ -478,6 +769,8 @@ eq "through git -C" "deny" "$(guard "$T" "git -C $G merge feature/g")"
 eq "a subshell's cd ends with it" "" "$(guard "$T" "(cd $G && git status); git merge feature/g")"
 on release
 eq "rebase on a listed release branch is refused" "deny" "$(guard "$G" "git status && git rebase main")"
+# harness's pack protects feature/g and keel's config does not, so these show
+# the guard never reads a pack.
 on feature/g
 eq "merge into a feature branch is allowed" "" "$(guard "$G" "git merge develop")"
 eq "rebase of a feature branch is allowed" "" "$(guard "$G" "git rebase -x 'make test' develop")"
@@ -488,19 +781,20 @@ eq "a wrapper is refused" "deny" "$(guard "$G" "bash -c 'git merge develop'")"
 eq "an alias set on the command line is refused" "deny" "$(guard "$G" "git -c alias.m=merge m develop")"
 eq "an unparseable command that merges is refused" "deny" "$(guard "$G" "$(printf "cat <<EOF\ndon't\nEOF\ngit merge develop")")"
 eq "a command naming none of the verbs is let through" "" "$(guard "$G" "ls")"
-# keel's packs dir protects feature/g and harness's does not, so only a guard
-# that asks keel refuses this merge; ~/.local/bin/harness is on PATH here.
-mkdir -p "$T/keelpacks/acme"
-cp "$PACK/match" "$T/keelpacks/acme/match"
-echo feature/g >"$T/keelpacks/acme/protected"
-eq "git-guard asks keel, not harness, for the protected list" "deny" "$(KEEL_PACKS="$T/keelpacks" guard "$G" "git merge develop")"
-rm "$PACK/protected"
+# When keel cannot say which branches are protected, the guard refuses the
+# merge it let through above rather than fail open.
+echo 'match = [' >"$REPOS/broken.toml"
+eq "with a broken repo config, a merge onto a feature branch is refused" "deny" "$(guard "$G" "git merge develop")"
+check "saying why, naming the file" grep -qF "git-guard cannot tell which branches are protected here, so it refuses this command: $REPOS/broken.toml: not valid TOML" \
+  <<<"$(jq -n --arg d "$G" '{tool_input: {command: "git merge develop"}, cwd: $d}' | $K hook git-guard | jq -r .hookSpecificOutput.permissionDecisionReason)"
+rm "$REPOS/broken.toml"
+acme_config
 
 section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
@@ -513,7 +807,7 @@ refute "a verb still has to be a real one" "$K" stack bogus
 
 section "linear"
 # A stub Linear on a local port, which logs each request body and answers only
-# the stub key. ACME's pack names its team; OTHER gets team and key from the map.
+# the stub key. ACME's config names its team and key; OTHER gets them from one of its own.
 STUB_KEY="lin_api_STUBKEYa1b2c3d4e5f6"
 python3 -I "$ROOT/tests/linear-stub.py" "$T/linear.port" "$T/linear.log" "$STUB_KEY" &
 LINEAR_STUB=$!
@@ -521,9 +815,6 @@ trap 'kill "$LINEAR_STUB" 2>/dev/null; rm -rf "$T"' EXIT
 for _ in {1..50}; do [[ -s "$T/linear.port" ]] && break; sleep 0.1; done
 KEEL_LINEAR_URL="http://127.0.0.1:$(cat "$T/linear.port")/graphql"
 export KEEL_LINEAR_URL
-echo ANB >"$PACK/linear"
-mkdir -p "$HOME/.config/keel"
-printf '# origin glob, team, key env\n*/remotes/acme/app ACME LINEAR_KEY_ACME\n*/remotes/other/* OTH LINEAR_KEY_OTHER\n' >"$HOME/.config/keel/linear"
 export LINEAR_KEY_ACME="$STUB_KEY" LINEAR_KEY_OTHER="$STUB_KEY"
 OUT="$T/linear-out" # every keel linear output and error, searched for the key at the end
 # curl, wrapped to log its arguments, so the key can be shown never to reach a
@@ -548,11 +839,18 @@ last() { tail -1 "$T/linear.log"; } # the last request body the stub saw
 sent() { grep -c "${1:-.}" "$T/linear.log"; } # sent [pattern] -> how many requests the stub saw
 printf 'A body with "quotes", `ticks` and $dollars.\n\nSecond paragraph.\n' >"$T/body.md"
 
-eq "a pack's linear file names the team for its repositories" "ANB" "$(lin "$ACME" team)"
-eq "the map names it for a repository no pack owns" "OTH" "$(lin "$OTHER" team)"
-err=$(lin "$SITE" team 2>&1 >/dev/null)
-refute "a repository the map does not cover fails" lin "$SITE" team
-check "and says to add a line to ~/.config/keel/linear" grep -qF "add a line to ~/.config/keel/linear" <<<"$err"
+eq "the repo config's [linear] names the team" "ANB" "$(lin "$ACME" team)"
+err=$(lin "$OTHER" team 2>&1 >/dev/null)
+refute "a repository no config gives a Linear team fails" lin "$OTHER" team
+check "and says to add [linear] to a file in ~/.keel/you/repos" grep -qF "add [linear] with team and key, the API key's env var, to a file in ~/.keel/you/repos" <<<"$err"
+printf '%s\n' 'match = ["*/remotes/other/*"]' '[linear]' 'team = "OTH"' >"$REPOS/other.toml"
+refute "a team with no key fails too" lin "$OTHER" team
+echo 'key = "LINEAR_KEY_OTHER"' >>"$REPOS/other.toml"
+eq "another config names another team" "OTH" "$(lin "$OTHER" team)"
+echo 'match = [' >"$REPOS/broken.toml"
+err=$(lin "$ACME" team 2>&1 >/dev/null)
+eq "a broken config fails with its error, not as a missing team" "keel: $REPOS/broken.toml: not valid TOML" "$(cut -d: -f1-3 <<<"$err")"
+rm "$REPOS/broken.toml"
 err=$(LINEAR_KEY_ACME="" lin "$ACME" get ANB-31 2>&1 >/dev/null)
 check "an unset key fails naming the variable" grep -qx "keel: LINEAR_KEY_ACME is not set" <<<"$err"
 err=$(LINEAR_KEY_ACME="lin_api_WRONG" lin "$ACME" get ANB-31 2>&1 >/dev/null)
@@ -690,7 +988,7 @@ kill "$LINEAR_STUB"
 wait "$LINEAR_STUB" 2>/dev/null
 trap 'rm -rf "$T"' EXIT
 unset KEEL_LINEAR_URL LINEAR_KEY_ACME LINEAR_KEY_OTHER
-rm "$PACK/linear"
+rm "$REPOS/other.toml"
 
 section "runs"
 RUNS="$HOME/.local/state/keel/runs"
@@ -1038,6 +1336,10 @@ eq "and so is reading a PR" "" "$(guard_why "gh pr view 12")"
 eq "and so does a draft PR into the base" "" "$(guard_why "gh pr create --draft --base develop --title t --body b")"
 check "a PR that is not a draft is refused" grep -q "only draft PRs" <<<"$(guard_why "gh pr create --base develop --title t")"
 check "a PR into another base is refused" grep -q "pass --base develop" <<<"$(guard_why "gh pr create --draft --base main --title t")"
+echo 'match = [' >"$REPOS/broken.toml"
+check "with a broken repo config, a draft PR is refused, saying why" \
+  grep -qF "keel cannot tell the base here: $REPOS/broken.toml: not valid TOML" <<<"$(guard_why "gh pr create --draft --base develop --title t --body b")"
+rm "$REPOS/broken.toml"
 for c in "gh pr merge 12 --squash" "keel merge squash 12" "$K merge commit 12" "gh pr ready 12" "gh pr close 12" "keel review post 12 --event COMMENT --body b --head x"; do
   check "\`$c\` is refused in a run whatever the grants" grep -q "never done inside a run" <<<"$(guard_why "$c")"
 done
@@ -1153,22 +1455,22 @@ verifier_says $'VERDICT: passed with caveats'
 eq "a VERDICT line that is not exactly pass or fail records fail" "fail" "$(vd | head -1)"
 
 section "verify-brief"
-# A tree one commit ahead of the pack's base, with a pack check that counts its
-# own runs, and one that fails.
+# A tree one commit ahead of the config's base, with a fast check that counts
+# its own runs.
 create RB "$ACME" feature/brief
 echo brief >"$RB/brief.txt" && git -C "$RB" add brief.txt && git -C "$RB" commit -q -m "add the brief file"
-printf '# checks\necho ran >>%s; echo all good\n\nexit 3\n' "$T/brief-runs" >"$PACK/checks"
+acme_config "checks.fast = \"echo ran >>$T/brief-runs; echo all good; exit 3\""
 vb() { (cd "$RB" && "$K" verify-brief); }
 out=$(vb)
 eq "it prints the base, the commits on top of it and their diff stat" \
   "$(printf 'base: develop\ncommits (origin/develop..HEAD):\n  add the brief file\n  brief.txt')" \
   "$(grep -E '^base:|^commits|add the brief file$|brief\.txt' <<<"$out" | sed -E 's/^  [0-9a-f]{7,} /  /; s/^ +(brief\.txt).*/  \1/')"
-eq "and each pack check's command, exit and output" "$(printf 'check: echo ran >>%s; echo all good\n  exit 0, ran now\n  all good\ncheck: exit 3\n  exit 3, ran now' "$T/brief-runs")" \
-  "$(sed -n '/^check: /,$p' <<<"$out")"
+eq "and the config's checks.fast, its command, exit and output" "$(printf 'checks.fast: echo ran >>%s; echo all good; exit 3\n  exit 3, ran now\n  all good' "$T/brief-runs")" \
+  "$(sed -n '/^checks.fast: /,/^checks.select: /p' <<<"$out" | sed '$d')"
 eq "with no run, it says there is no done check" "done check: none" "$(grep '^done check' <<<"$out")"
 eq "and logs its call" '["verify-brief",0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .exit]')"
 out=$(vb)
-eq "a second call on the same code reuses each result and says so, running nothing" "2 1" \
+eq "a second call on the same code reuses the result and says so, running nothing" "1 1" \
   "$(grep -c 'cached from .* on this code' <<<"$out") $(wc -l <"$T/brief-runs")"
 check "with the same output" grep -qx '  all good' <<<"$out"
 echo wip >"$RB/wip.txt"
@@ -1179,9 +1481,71 @@ eq "and with them nothing is cached, since the code key does not cover them" "0 
 rm "$RB/wip.txt"
 echo more >>"$RB/brief.txt" && git -C "$RB" commit -q -am "change the brief file"
 out=$(vb)
-eq "a new commit is new code, so every check runs again" "0 3" \
+eq "a new commit is new code, so the check runs again" "0 3" \
   "$(grep -c 'cached from' <<<"$out") $(wc -l <"$T/brief-runs")"
-rm "$PACK/checks"
+# checks.select echoes what it was given, and checks.gate would log a run.
+acme_config "checks.fast = \"echo ran >>$T/brief-runs; echo all good; exit 3\"" \
+  "checks.select = \"echo ran >>$T/select-runs; echo picked {base} \$KEEL_BASE \$KEEL_MERGE_BASE\"" \
+  "checks.gate = \"echo ran >>$T/gate-runs; npm run gate -- {base}\""
+out=$(vb)
+mb=$(git -C "$RB" merge-base HEAD origin/develop)
+eq "it names the merge base the checks get" "merge base: ${mb:0:12}, of HEAD and origin/develop" "$(grep '^merge base' <<<"$out")"
+eq "checks.select runs with {base} filled in and KEEL_BASE and KEEL_MERGE_BASE set" \
+  "$(printf 'checks.select: echo ran >>%s; echo picked develop $KEEL_BASE $KEEL_MERGE_BASE\n  exit 0, ran now\n  picked develop develop %s' "$T/select-runs" "$mb")" \
+  "$(sed -n '/^checks.select: /,/^checks.gate: /p' <<<"$out" | sed '$d')"
+eq "checks.gate is named with {base} filled in, and not run" \
+  "$(printf 'checks.gate: echo ran >>%s; npm run gate -- develop\n  not run here, since it starts a stack: the verifier runs it once the change is visible|no run' "$T/gate-runs")" \
+  "$(sed -n '/^checks.gate: /,/^checks run/p' <<<"$out" | sed '$d')|$([[ -e "$T/gate-runs" ]] && echo ran || echo no run)"
+eq "it ends with which checks ran, their exits and which were cached" \
+  "$(printf 'checks run:\n  checks.fast: exit 3, cached\n  checks.select: exit 0, ran now')" "$(sed -n '/^checks run:/,$p' <<<"$out")"
+out=$(vb)
+eq "a second call on the same code reruns neither checks.fast nor checks.select" "3 1|0|2" \
+  "$(wc -l <"$T/brief-runs") $(wc -l <"$T/select-runs")|$(grep -c 'ran now' <<<"$out")|$(grep -c ', cached$' <<<"$out")"
+# The same code and command against another base: develop2 starts at develop,
+# so only KEEL_BASE differs, then moves to HEAD~1, so only KEEL_MERGE_BASE does.
+# checks.select reads them from the environment, so its command never changes.
+rebase_brief() { # rebase_brief <base>: the config with branches.base swapped
+  acme_config "checks.select = \"echo ran >>$T/rebase-runs; echo picked \$KEEL_BASE \$KEEL_MERGE_BASE\""
+  sed -i "s/^branches.base = .*/branches.base = \"$1\"/" "$REPOS/acme.toml"
+}
+rebase_brief develop
+vb >/dev/null
+git -C "$T/remotes/acme/app" branch develop2 develop && git -C "$RB" fetch -q origin
+rebase_brief develop2
+out=$(vb)
+eq "the same code against another base reruns checks.select, given the new base" "2|  picked develop2 $mb" \
+  "$(wc -l <"$T/rebase-runs")|$(grep '^  picked' <<<"$out")"
+# develop2 moves to a commit on HEAD~1 that HEAD lacks, so the merge base is
+# HEAD~1 and not develop2's tip, and the runs are counted afresh.
+git -C "$RB" push -q origin "$(git -C "$RB" commit-tree -p HEAD~1 -m "only on develop2" 'HEAD~1^{tree}')":refs/heads/develop2
+: >"$T/rebase-runs"
+out=$(vb)
+eq "and the same base with a new merge base reruns it too, given the new merge base" "1|  picked develop2 $(git -C "$RB" rev-parse HEAD~1)" \
+  "$(wc -l <"$T/rebase-runs")|$(grep '^  picked' <<<"$out")"
+# A branch name may hold shell syntax, and git allows this one: unquoted, the
+# filled-in {base} would end the echo and run a second command.
+git -C "$T/remotes/acme/app" branch 'x;echo${IFS}injected' develop && git -C "$RB" fetch -q origin
+acme_config 'checks.select = "echo picked {base}"'
+sed -i 's/^branches.base = .*/branches.base = "x;echo${IFS}injected"/' "$REPOS/acme.toml"
+eq "a base with shell syntax in its name reaches checks.select as one literal word" \
+  "$(printf '  exit 0, ran now\n  picked x;echo${IFS}injected')" \
+  "$(vb | sed -n '/^checks.select: /,/^checks.gate: /p' | sed '1d;$d')"
+git -C "$T/remotes/acme/app" branch -q -D develop2 'x;echo${IFS}injected' && git -C "$RB" fetch -q --prune origin
+acme_config 'checks.select = "echo started; sleep 30"'
+vbt() { (cd "$RB" && KEEL_BRIEF_TIMEOUT=1 "$K" verify-brief); }
+out=$(vbt)
+eq "a check that runs past its time reports exit 124 and that the verifier runs it itself" \
+  "$(printf 'checks.select: echo started; sleep 30\n  exit 124, timed out after 1s, so the verifier runs it itself\n  started\n  checks.select: exit 124, timed out')" \
+  "$(sed -n '/^checks.select: /,/^checks.gate: /p' <<<"$out" | sed '$d')"$'\n'"$(grep '^  checks.select' <<<"$out")"
+eq "and it is not cached, so the next brief tries it again" "0" "$(vbt | grep -c cached)"
+acme_config
+eq "with no checks it says so" \
+  "$(printf 'checks.fast: none; the repo config sets none\nchecks.select: none; the repo config sets none\nchecks.gate: none; the repo config sets none\nchecks run: none')" \
+  "$(vb | grep '^checks')"
+echo 'match = [' >"$REPOS/broken.toml"
+res=$(vb 2>&1; echo "exit $?")
+eq "with a broken config it fails before printing a brief" "exit 1|keel: $REPOS/broken.toml: not valid TOML" "$(tail -1 <<<"$res")|$(head -1 <<<"$res" | cut -d: -f1-3)"
+rm "$REPOS/broken.toml"
 (cd "$RB" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract 'echo not yet; exit 4')" >/dev/null)
 eq "in a contracted run it runs the done check" "$(printf 'done check: echo not yet; exit 4\n  exit 4, ran now\n  not yet')" \
   "$(vb | sed -n '/^done check: /,/^checks/p' | sed '$d')"
@@ -1189,8 +1553,8 @@ eq "in a contracted run it runs the done check" "$(printf 'done check: echo not 
 refute "it takes no arguments" bash -c "cd '$RB' && '$K' verify-brief extra"
 git -C "$RB" switch -q --orphan lone && echo lone >"$RB/lone.txt" && git -C "$RB" add lone.txt && git -C "$RB" commit -q -m lone
 res=$(cd "$RB" && "$K" verify-brief 2>&1; echo "exit $?")
-eq "a branch sharing no history with the base still gets the whole brief" "exit 0|1|1" \
-  "$(tail -1 <<<"$res")|$(grep -c 'no history shared with origin/develop' <<<"$res")|$(grep -c '^done check: none' <<<"$res")"
+eq "a branch sharing no history with the base still gets the whole brief, saying there is no merge base" "exit 0|1|1|1" \
+  "$(tail -1 <<<"$res")|$(grep -c 'no history shared with origin/develop' <<<"$res")|$(grep -c '^done check: none' <<<"$res")|$(grep -c '^merge base: none' <<<"$res")"
 git -C "$RB" switch -q feature/brief
 
 section "merge"
@@ -1284,6 +1648,25 @@ for bad in "rebase 12" "12" "squash x" "squash 12 13"; do
   # shellcheck disable=SC2086 # each case is its own words
   eq "\`keel merge $bad\` is a usage error, merging nothing" "1" "$(cd "$MR" && "$K" merge $bad >/dev/null 2>&1; echo $?)$(test -e "$T/gh/merge-calls" && echo " merged")"
 done
+
+# The repo config's branches.merge names the method a target takes.
+acme_config 'branches.merge.develop = "commit"' 'branches.merge.staging = "squash"'
+mreset
+asks "a squash into a base the config says takes a merge commit asks, naming it" "develop takes a merge commit: keel merge commit" squash 12
+mreset
+res=$(km commit 12)
+eq "the method the config names for the base merges" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
+acme_config 'branches.merge.staging = "commit"'
+mreset
+res=$(km squash 12)
+eq "a base the config names no method for takes either" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
+echo 'match = [' >"$REPOS/broken.toml"
+mreset
+res=$(cd "$MR" && "$K" merge squash 12 2>/dev/null; echo "exit $?")
+eq "with a broken repo config it asks rather than merge with either method" "exit 2|keel cannot tell which method develop takes: \`keel config\` says why|" \
+  "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res" | jq -r .reason)|$(cat "$T/gh/merge-calls" 2>/dev/null)"
+rm "$REPOS/broken.toml"
+acme_config
 
 mreset
 gset repo '.squashMergeAllowed = false'
@@ -1405,6 +1788,20 @@ res=$(ks_ commit --files a.txt --message "$T/ship-msg")
 eq "on a protected branch it exits 2 and changes nothing" "exit 2|develop is protected: nothing ships from it|$ship_head|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)|$(git -C "$SR" diff --cached --name-only)"
 git -C "$SR" switch -q -c feature/ship
+echo 'match = [' >"$REPOS/broken.toml"
+res=$(ks_ commit --files a.txt --message "$T/ship-msg" 2>/dev/null)
+eq "with a broken repo config it exits 2, not knowing what is protected, and commits nothing" \
+  "exit 2|keel cannot tell which branches are protected here: \`keel config\` says why|$ship_head" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)"
+rm "$REPOS/broken.toml"
+# after.push and after.pr log what they ran to $T/after-log, and after.push
+# prints a line for the facts; an argument replaces after.push.
+ship_after_config() {
+  local push="echo push {pr} >>$T/after-log; echo pushed {pr}"
+  acme_config "after.push = \"${1:-$push}\"" "after.pr = \"echo pr {pr} >>$T/after-log\""
+}
+afters() { shipped "$1" '[.after[]? | "\(.on) \(.pr) \(.exit // .skipped // .refused) \(.output // "")"] | join(",")'; }
+ship_after_config
 res=$(ks_ commit --files a.txt --message "$T/ship-msg")
 eq "commit commits exactly the named files with the message" "exit 0|committed|a.txt|Add a|?? b.txt" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(git -C "$SR" show --name-only --format= HEAD)|$(git -C "$SR" log -1 --format=%s)|$(git -C "$SR" status --short)"
@@ -1430,6 +1827,7 @@ eq "after a failed verdict it exits 2 with the reason and the verdict's findings
 res=$(ks_ push --skip-verify "docs only")
 eq "--skip-verify pushes and names the skip" "exit 0|pushed|skipped: docs only|$(git -C "$SR" rev-parse HEAD)" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+eq "a push to a branch with no PR runs no after-command" "|" "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
 res=$(ks_ push --skip-verify again)
 eq "with nothing new, push exits 2" "exit 2|nothing to push: origin/feature/ship is already at HEAD" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)"
@@ -1442,12 +1840,31 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "pr, with a pass for this code, pushes and opens the PR into the base" \
   "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file $T/ship-body" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")"
+eq "the new PR runs after.pr once, with {pr} filled in, and not after.push" "pr 7|pr 7 0 |echo pr 7 >>$T/after-log" \
+  "$(cat "$T/after-log")|$(afters "$res")|$(shipped "$res" '.after[0].command')"
+rm "$T/after-log"
 echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop"}]' >"$T/ship-prs.json"
 echo c2 >"$SR/c.txt"
 res=$(ks_ pr --files c.txt --message "$T/ship-msg-c" --skip-verify "trial")
 eq "with a PR already open it pushes, prints its URL and opens no other" \
   "exit 0|pushed|https://github.test/acme/app/pull/7|1|$(git -C "$SR" rev-parse HEAD)" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .pr)|$(wc -l <"$T/ship-creates")|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+eq "and counts as a push, running after.push for it" "push 7|push 7 0 pushed 7" "$(cat "$T/after-log")|$(afters "$res")"
+rm "$T/after-log"
+echo c2b >"$SR/c.txt"
+res=$(ks_ push --files c.txt --message "$T/ship-msg-c" --skip-verify "trial")
+eq "a push to a branch with an open PR runs after.push for it" "exit 0|pushed|push 7|push 7 0 pushed 7" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(cat "$T/after-log")|$(afters "$res")"
+rm "$T/after-log"
+ship_after_config 'echo broke; exit 3'
+res=$(ks_ pr --skip-verify "trial")
+eq "a failing after-command is reported, and the push still succeeds" "exit 0|pushed|push 7 3 broke" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(afters "$res")"
+ship_after_config "cd \$SOMEWHERE && git merge x; echo ran >>$T/after-log"
+res=$(ks_ pr --skip-verify "trial")
+eq "an after-command git-guard refuses is reported and not run" "exit 0|pushed|true||null" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" '.after[0].refused | test("cannot tell which branch")')|$(cat "$T/after-log" 2>/dev/null)|$(shipped "$res" '.after[0].exit')"
+ship_after_config
 echo '[{"number":6,"state":"MERGED","url":"https://github.test/acme/app/pull/6","baseRefName":"develop"}]' >"$T/ship-prs.json"
 echo c3 >"$SR/c.txt"
 ship_head=$(git -C "$SR" rev-parse HEAD)
@@ -1480,6 +1897,8 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "exit 0|opened|pr create --draft --base develop --title Ship things --body-file $T/ship-body" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
+eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
+  "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
 (cd "$SR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: none\n\nNotes.\n' >"$T/ship-none-contract.md"
 (cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-none-contract.md" >/dev/null)
@@ -1506,6 +1925,7 @@ mkdir -p "$SR/dir" && echo g >"$SR/dir/g.txt"
 res=$(ks_ commit --files dir --message "$T/ship-msg")
 eq "a directory in --files exits 2, staging nothing" "exit 2|--files names a directory, dir: name each file this work touched|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" diff --cached --name-only)"
+acme_config
 rm -f "$T/stubs/gh"
 
 section "review"
@@ -1755,7 +2175,7 @@ eq "and a /keel-ship you type is a run of keel-ship, holding the work until your
   "$(skill keel-ship '[.agent_s, .invoked, .runs]')"
 eq "a skill the agent calls outside a run is an agent run, with your reply as its wait" '[1,["agent"],{"agent":1,"typed":0},1,9]' \
   "$(skill keel-spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
-eq "each playbook step holds its own time and tokens, with what its own skill and other packs' skills spent in it, but not another skill keel installs" \
+eq "each playbook step holds its own time and tokens, with what its own skill and a repository's own skills spent in it, but not another skill keel installs" \
   '[[5,1,20,30],[6,0,0,0],[11,1,40,20],[12,1,49,30]]' \
   "$(jq -c '[.playbooks[] | select(.name == "issue") | .steps[] | select(.n == 5 or .n == 6 or .n == 11 or .n == 12) | [.n, .entered, .agent_s, .tokens.session]]' <<<"$out")"
 rm -rf "$inv" "$SD/keel/runs/archive/-work-inv"

@@ -33,12 +33,12 @@ CONFIG="$HOME/.keel/claude"
 # the one the real keel session keeps using.
 ln -s "$REAL_CONFIG/.credentials.json" "$CONFIG/.credentials.json"
 [[ -f "$REAL_CONFIG/.claude.json" ]] && cp "$REAL_CONFIG/.claude.json" "$CONFIG/.claude.json"
-export CLAUDE_CONFIG_DIR="$CONFIG" KEEL_PACKS="$T/packs"
+export CLAUDE_CONFIG_DIR="$CONFIG"
 PATH="$HOME/.local/bin:$(dirname "$CLAUDE_BIN"):$PATH"
 export PATH
 
 make_fixture
-echo 'ACME RULE: the acme word is PELICAN.' >>"$PACK/rules.md"
+echo 'ACME RULE: the acme word is PELICAN.' >>"$REPOS/acme.md"
 # The user's own rules, which keel's rules/keel.md imports from ~/.keel/you.
 echo 'MY RULE: the own word is HERON.' >>"$HOME/.keel/you/CLAUDE.md"
 LOG="$T/hooks.log"
@@ -68,9 +68,9 @@ WORD="What is the acme word given in your context? Reply with only the word, or 
 
 section "main session"
 reply=$(ask "$ACME" "$WORD")
-check "a session in an owned repo has the pack's rules" grep -q PELICAN <<<"$reply"
+check "a session in a repo a config matches has its rules" grep -q PELICAN <<<"$reply"
 reply=$(ask "$OTHER" "$WORD")
-check "a session in an unowned repo has none" test -z "$(grep PELICAN <<<"$reply")"
+check "a session in a repo no config matches has none" test -z "$(grep PELICAN <<<"$reply")"
 
 SID=$(uuidgen)
 ask "$ACME" "Reply with OK." --session-id "$SID" >/dev/null
@@ -91,7 +91,7 @@ section "subagent with worktree isolation"
 reply=$(ask "$ACME" "Launch exactly one subagent with the Agent tool, using isolation: \"worktree\". Do not tell it any word. Ask it to run pwd, and to report the acme word given in its own context, or NONE. Reply with two lines: its pwd, then its word." \
   --allowedTools "Agent,Bash(pwd)")
 check "the subagent ran in a pool tree" grep -q "$T/pools/" <<<"$reply"
-check "the subagent had the pack's rules" grep -q PELICAN <<<"$reply"
+check "the subagent had the repo's rules" grep -q PELICAN <<<"$reply"
 check "SubagentStart fired in the subagent's tree" test -n "$(logged ".hook_event_name == \"SubagentStart\" and (.cwd | startswith(\"$T/pools/\"))")"
 eq "the subagent's empty tree went back to the pool" "" "$(keel_leases "$ACME")"
 eq "its agent branch was deleted" "" "$(git -C "$ACME" for-each-ref --format='%(refname)' 'refs/heads/agent-*')"

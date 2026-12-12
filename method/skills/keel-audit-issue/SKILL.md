@@ -21,7 +21,9 @@ Do not start implementing: read the repository, never write it, and change no gi
 Research before asking: every question in step 4 must point at something you found.
 Fan out read-only `Explore` agents, one per layer, for a broad issue.
 
-Take the layers from the repository's `CLAUDE.md` and architecture docs, and the pack's rules where they name them, typically UI, data access, business rules, services and vendors, schema, and tests.
+Start from `keel config --json`, read once: `repo.roles` are the roles the change can be seen as, and every other `repo` key names a path, such as `repo.schema`, `repo.services` or `repo.testing`, where a layer or a policy lives.
+Take the layers from those paths, the repository's `CLAUDE.md` and architecture docs, and its rules where they name them, typically UI, data access, business rules, services and vendors, schema, and tests.
+Where the config leaves a field empty, find it in the repository's `CLAUDE.md` or README, and say in the write-up where you looked.
 Trace each thing the issue changes through them end to end, and record with `path:line`:
 
 - **Affected systems:** every file or directory that will change, by layer.
@@ -29,7 +31,7 @@ Trace each thing the issue changes through them end to end, and record with `pat
 - **Callers:** what else reads the tables, functions or components being changed. This is where breakage hides.
 - **Data and contract changes**, each flagged yes or no: schema, access rules, env vars, a new service or endpoint, a vendor, anything another client sees live, a performance budget.
 - **Compatibility:** does a changed column, response or signature break a caller, and can the change ship without one release breaking the other?
-- **Tests that own it:** which existing tests cover the area, and which layer a new test belongs in, per the repository's testing policy.
+- **Tests that own it:** which existing tests cover the area, and which layer a new test belongs in, per the testing policy at `repo.testing`.
 
 ## 3. Check it against its template
 
@@ -48,12 +50,12 @@ Look for what the issue leaves undecided, in three categories:
 
 Probes that find most of them:
 
-- **Roles:** what each role sees and can do, another organisation's users, any plan or billing gate.
+- **Roles:** what each role in `repo.roles` sees and can do, another organisation's users, any plan or billing gate.
 - **States:** every state the entity can be in, not just the happy one, and what happens to rows that already exist.
 - **Failure:** a vendor that is down, a partial write, a retry; is the write atomic?
 - **Notifications:** who hears about it, by which channel, and is it deduplicated?
 - **Overlap:** open issues in the team, and other branches (`git branch -a`) touching the same files.
-- **Whatever the pack's rules list as this product's sharp edges**, such as money rules.
+- **Whatever the repository's rules list as this product's sharp edges**, and the docs the `repo` paths name for them, such as money rules.
 
 Drop anything the code or docs already answer, and cite where: a question the repository answers is research left undone.
 Drop anything with a clear conventional default, and list the default as an assumption instead.

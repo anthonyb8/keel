@@ -16,7 +16,8 @@
 # ~/.keel/you holds the user's own rules, voice, opinions and settings, made by
 # `keel init` when it is missing and never overwritten. keel's settings are
 # merged into ~/.keel/you/settings.json rather than linked, since Claude Code
-# writes to that file itself.
+# writes to that file itself. Each skill in ~/.keel/you/skills is linked
+# beside keel's, unless keel has one of its name.
 set -uo pipefail
 
 # The real path, so running ~/.keel/current/install.sh never points current at itself.
@@ -59,6 +60,17 @@ method_pairs() {
   for a in "$ROOT"/method/agents/*.md; do
     [[ -f "$a" ]] || continue
     echo "$CURRENT/${a#"$ROOT"/}|$CONFIG/agents/$(basename "$a")"
+  done
+  # Your own skills, from ~/.keel/you/skills, beside keel's. One named like a
+  # keel skill is left out, so keel's always wins.
+  for s in "$YOU"/skills/*/; do
+    [[ -f "$s/SKILL.md" ]] || continue
+    s="${s%/}"
+    if [[ -d "$ROOT/method/skills/${s##*/}" || -d "$ROOT/trust/skills/${s##*/}" || -d "$ROOT/learning/skills/${s##*/}" ]]; then
+      echo "skipped  $s: keel has a skill of that name" >&2
+      continue
+    fi
+    echo "$s|$CONFIG/skills/${s##*/}"
   done
 }
 

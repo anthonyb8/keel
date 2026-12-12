@@ -1,0 +1,90 @@
+# How keel works in a group of repositories: facts and commands only, since
+# anything that takes judgment belongs in the prose rules beside this file.
+# Copy this file to <name>.toml in ~/.keel/you/repos, one per group of
+# repositories, such as one GitHub owner. Files are read in name order and the
+# first whose `match` globs a repository's origin URL wins, so a repository
+# that needs something different gets its own file, named to sort first.
+# Every key is optional except `match`; a key left out keeps keel's default.
+# `keel config` prints what keel will use, `keel config check` checks a file
+# against the tree it describes, and keel's docs/config.md describes each key.
+#
+# A command is one string, run from the tree's top. It can use {base}, the
+# base branch, {pr}, the pull request's number, and {spec}, an e2e spec, and
+# no other placeholder.
+
+# Origin URL globs, in which * also crosses /, such as
+# "*github.com[/:]acme/*". Empty, so this file matches nothing.
+match = []
+# The prose rules sessions get in these repositories, a file beside this one.
+rules = "example.md"
+
+[branches]
+# The branch trees are cut from and pull requests go into; a repository
+# without it on origin uses its default branch.
+base = "development"
+# Branches no session may move, beyond the base and the default branch, which
+# are always protected.
+protected = ["staging"]
+# The merge method each target branch takes: "squash" or "commit".
+merge = { development = "squash", staging = "commit" }
+
+[linear]
+# The Linear team issues are filed in.
+team = "ACME"
+# The name of the environment variable holding the Linear API key, never the key.
+key = "LINEAR_API_KEY_ACME"
+
+[checks]
+# The quick check after each change: typecheck, lint and the touched tests.
+fast = "npm run check"
+# The full gate, run once the change is visible, since it starts a stack.
+gate = "npm run gate"
+# Prints what a diff against {base} reaches, such as the e2e flows to run.
+select = "node scripts/select.mjs {base}"
+
+[provision]
+# Prepares a freshly leased tree.
+run = "npm ci"
+
+[stack]
+# Starts the tree's stack in the foreground.
+run = "npm start"
+# Prints the URL the stack serves.
+url = "node scripts/stack.mjs url"
+# Prints the ports the stack listens on, one "name port" per line.
+ports = "node scripts/stack.mjs ports"
+# Frees what the stack keeps after it stops, such as its database.
+release = "node scripts/stack.mjs release"
+# Added to `run` on a tree's first up, after a branch switch, and after a
+# path matching `reset_when` changes, committed or not.
+reset = "--reset"
+# The paths whose change needs a reset: one git :(glob) pathspec, where a
+# trailing /** matches files at any depth.
+reset_when = "supabase/migrations/**"
+# How to sign in, printed on its own line after the URL.
+sign_in = "admin@example.com, password in .env.local"
+
+[e2e]
+# Runs the browser tests, or one spec, in place of keel's Playwright container.
+run = "npx playwright test {spec}"
+# Where the browser tests live.
+dir = "e2e"
+# How a spec file is named.
+name = "<flow>.spec.ts"
+# The file that signs a test in.
+login = "e2e/login.ts"
+
+[after]
+# Runs after a push to a branch with an open pull request.
+push = "gh pr comment {pr} --body '@coderabbitai review'"
+# Runs after a pull request is opened.
+pr = "gh pr comment {pr} --body '@coderabbitai review'"
+
+[repo]
+# The roles a change can be seen as.
+roles = ["admin", "member"]
+# Skills in the repository's .claude/skills, by the phase that loads them.
+skills = { implement = ["code-style"], tests = ["testing"] }
+# Every other key names a path in the repository, such as its testing guide.
+testing = "docs/testing.md"
+schema = "supabase/schema.sql"
