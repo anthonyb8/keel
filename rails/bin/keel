@@ -60,10 +60,12 @@
 #   keel ship commit --files <path>... --message <file>
 #   keel ship push|pr [--files <path>... --message <file>] [--skip-verify <reason>] [--title <text> --body <file>]
 #                             /keel-ship's fixed steps: commit the named files, then the verdict gate,
-#                             the push and the PR, each through git-guard; else exit 2 and why
+#                             the push and the PR, each through git-guard, then the repo config's
+#                             after.push or after.pr; else exit 2 and why
 #   keel merge <squash|commit> [n]
 #                             merge PR n, else the current branch's, with that method once it is
-#                             ready and GitHub allows it; else exit 2 and why
+#                             ready and GitHub and the repo config's branches.merge allow it; else
+#                             exit 2 and why
 #   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
 #                             print its path; a tree already holding it moves to the PR's current head;
 #                             a PR from a fork exits 2
@@ -137,11 +139,12 @@ usage() {
 
 # config_get <key> <dir>: one value from the repo config of the repository at
 # dir, as `keel config` prints it: a list one item per line, nothing when it is
-# unset. It fails, with config.py's message, when any config file is broken, so
-# callers stop rather than read an error as an unset value. Both arguments are
-# always passed, since a lone argument could be read as either.
-config_get() {
-  python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" "$1" "$2"
+# unset, or with --json as JSON, null when it is unset. It fails, with
+# config.py's message, when any config file is broken, so callers stop rather
+# than read an error as an unset value. Both arguments are always passed, since
+# a lone argument could be read as either.
+config_get() { # config_get <key> <dir> [--json]
+  python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" "$1" "$2" "${@:3}"
 }
 
 # Runs provision.run from the tree's top. keel's own default, npm ci, is
@@ -1763,18 +1766,49 @@ ship_ask() { # ship_ask <reason>: hands the ship to the agent, saying first what
   exit 2
 }
 
+guard_why() { # guard_why <tree> <command>: git-guard's reason for refusing the command, empty when it lets it through
+  local out
+  out=$(jq -n --arg c "$2" --arg d "$1" \
+    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | hook_git_guard) || return 1
+  jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out"
+}
+
 ship_guard() { # ship_guard <tree> <command...>: asks git-guard about the command keel ship is about to run
-  local out why
-  out=$(jq -n --arg c "$(printf '%q ' "${@:2}")" --arg d "$1" \
-    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | hook_git_guard) ||
-    die "git-guard failed on: ${*:2}"
-  why=$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out") || die "git-guard gave output it cannot read on: ${*:2}"
+  local why
+  why=$(guard_why "$1" "$(printf '%q ' "${@:2}")") || die "git-guard failed on: ${*:2}"
   [[ -z "$why" ]] || ship_ask "git-guard refused \`${*:2}\`: $why"
+}
+
+# An after-command runs once the push or the PR it follows has landed, so it
+# can never undo either: its result goes into the facts and keel ship still
+# succeeds. git-guard sees the command as it will run, and a refusal, or a
+# git-guard that fails, runs nothing. A contract's grants never cover one, so
+# inside a contracted run it is only reported.
+AFTER_TIMEOUT=120
+
+ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <contracted: true|false>
+  local cmd why result entry
+  cmd=${2//'{pr}'/"$(printf '%q' "$3")"}
+  entry=$(jq -cn --arg on "$1" --arg c "$cmd" --arg pr "$3" '{on: $on, command: $c, pr: ($pr | tonumber? // $pr)}')
+  if [[ ! "$3" =~ ^[0-9]+$ ]]; then
+    entry=$(jq -c '.skipped = "keel could not tell the PR number from gh"' <<<"$entry")
+  elif [[ "$5" == true ]]; then
+    entry=$(jq -c '.skipped = "a contracted run, whose grants never cover an after-command"' <<<"$entry")
+  elif ! why=$(guard_why "$4" "$cmd"); then
+    entry=$(jq -c '.refused = "git-guard failed on it"' <<<"$entry")
+  elif [[ -n "$why" ]]; then
+    entry=$(jq -c --arg w "$why" '.refused = $w' <<<"$entry")
+  else
+    result=$(run_done_check "$4" "$cmd" "$AFTER_TIMEOUT")
+    entry=$(jq -c --argjson x "$(head -1 <<<"$result")" --arg o "$(tail -n +2 <<<"$result")" '.exit = $x | .output = $o' <<<"$entry")
+  fi
+  SHIP_FACTS=$(jq -c --argjson e "$entry" '.after += [$e]' <<<"$SHIP_FACTS")
 }
 
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
-  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs open url f
+  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
+  local after_push="" after_pr="" n
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
   case "$verb" in commit | push | pr) shift ;; *) die "$usage" ;; esac
@@ -1811,6 +1845,12 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then contracted=true; fi
   [[ "$contracted" == false || -z "$skip" ]] || ship_ask "a contracted run cannot skip verifying"
   [[ "$verb" == commit ]] || git -C "$tree" remote get-url origin >/dev/null 2>&1 || ship_ask "the repository has no origin to push to"
+  # The after-commands are read before anything is committed or pushed, so a
+  # config keel cannot read stops the ship rather than surface after a push.
+  if [[ "$verb" != commit ]]; then
+    after_push=$(config_get after.push "$tree") || ship_ask "keel cannot read the after-commands: \`keel config\` says why"
+    after_pr=$(config_get after.pr "$tree") || ship_ask "keel cannot read the after-commands: \`keel config\` says why"
+  fi
 
   # For a PR, everything about it is settled before anything is committed or
   # pushed: the base, a PR the branch already has, and the title and body.
@@ -1871,25 +1911,34 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     [[ "$(git -C "$tree" rev-list --count "origin/$branch..HEAD")" == 0 && "$verb" == push ]]; then
     ship_ask "nothing to push: origin/$branch is already at HEAD"
   fi
+  # after.push runs for each PR open from the branch, so for push they are
+  # listed before pushing; pr listed them above.
+  if [[ "$verb" == push && -n "$after_push" ]]; then
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url) || die "gh could not list PRs from $branch"
+  fi
   ship_guard "$tree" git push -u origin "HEAD:$branch"
   out=$(git -C "$tree" push -q -u origin "HEAD:$branch" 2>&1) || die "git push failed: $out"
   ship_fact pushed true
-  if [[ "$verb" == push ]]; then
-    jq -n --argjson f "$SHIP_FACTS" '{result: "pushed"} + $f'
-    return 0
-  fi
 
-  # The PR into the base: one already open is left as it is.
-  if [[ -n "$open" ]]; then
-    jq -n --argjson f "$SHIP_FACTS" --arg u "$open" '{result: "pushed", pr: $u} + $f'
+  # The PR into the base, unless one is already open, which is left as it is
+  # and counts as a push. A new PR runs after.pr only.
+  if [[ "$verb" == pr && -z "$open" ]]; then
+    [[ "$contracted" == false ]] || draft=(--draft)
+    # No --head: the push above set the branch's upstream, and git-guard refuses --head in a run.
+    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body"
+    url=$(cd "$tree" && gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body" 2>&1) ||
+      die "gh could not open the PR: $url"
+    url=$(tail -1 <<<"$url")
+    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$contracted"
+    jq -n --argjson f "$SHIP_FACTS" --arg u "$url" '{result: "opened", pr: $u} + $f'
     return 0
   fi
-  [[ "$contracted" == false ]] || draft=(--draft)
-  # No --head: the push above set the branch's upstream, and git-guard refuses --head in a run.
-  ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body"
-  url=$(cd "$tree" && gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body" 2>&1) ||
-    die "gh could not open the PR: $url"
-  jq -n --argjson f "$SHIP_FACTS" --arg u "$(tail -1 <<<"$url")" '{result: "opened", pr: $u} + $f'
+  if [[ -n "$after_push" ]]; then
+    for n in $(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$prs"); do
+      ship_after push "$after_push" "$n" "$tree" "$contracted"
+    done
+  fi
+  jq -n --argjson f "$SHIP_FACTS" --arg u "$open" '{result: "pushed"} + (if $u == "" then {} else {pr: $u} end) + $f'
 }
 
 merge_fact() { # merge_fact <key> <json>
@@ -1916,7 +1965,7 @@ merge_protection() { # merge_protection <branch>
 }
 
 merge_pr() { # merge_pr <squash|commit> [PR number]
-  local usage="usage: keel merge <squash|commit> [PR number]" method n pr target head oid repo rules protection others checks state after out now_oid
+  local usage="usage: keel merge <squash|commit> [PR number]" method n pr target head oid repo rules protection others checks state after out now_oid want takes
   event_start merge "$@"
   case "${1:-}" in
   squash) method=squash ;;
@@ -1937,6 +1986,15 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
   merge_fact pr "$(jq -c '{number, title, url, head: .headRefName, target: .baseRefName, oid: .headRefOid,
     state, draft: .isDraft, mergeable, merge_state: .mergeStateStatus, review: .reviewDecision}' <<<"$pr")"
   merge_fact method "\"$method\""
+
+  # The repo config can name the method a target takes, such as a merge commit
+  # into staging; a target it does not name takes either.
+  want=$(config_get branches.merge "$PWD" --json) || merge_ask "keel cannot tell which method $target takes: \`keel config\` says why"
+  want=$(jq -r --arg t "$target" '.[$t] // empty' <<<"$want")
+  if [[ -n "$want" && "$want" != "$1" ]]; then
+    if [[ "$want" == squash ]]; then takes="a squash"; else takes="a merge commit"; fi
+    merge_ask "$target takes $takes: keel merge $want"
+  fi
   [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
   [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
 

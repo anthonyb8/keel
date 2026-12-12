@@ -1549,6 +1549,25 @@ for bad in "rebase 12" "12" "squash x" "squash 12 13"; do
   eq "\`keel merge $bad\` is a usage error, merging nothing" "1" "$(cd "$MR" && "$K" merge $bad >/dev/null 2>&1; echo $?)$(test -e "$T/gh/merge-calls" && echo " merged")"
 done
 
+# The repo config's branches.merge names the method a target takes.
+acme_config 'branches.merge.develop = "commit"' 'branches.merge.staging = "squash"'
+mreset
+asks "a squash into a base the config says takes a merge commit asks, naming it" "develop takes a merge commit: keel merge commit" squash 12
+mreset
+res=$(km commit 12)
+eq "the method the config names for the base merges" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
+acme_config 'branches.merge.staging = "commit"'
+mreset
+res=$(km squash 12)
+eq "a base the config names no method for takes either" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
+echo 'match = [' >"$REPOS/broken.toml"
+mreset
+res=$(cd "$MR" && "$K" merge squash 12 2>/dev/null; echo "exit $?")
+eq "with a broken repo config it asks rather than merge with either method" "exit 2|keel cannot tell which method develop takes: \`keel config\` says why|" \
+  "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res" | jq -r .reason)|$(cat "$T/gh/merge-calls" 2>/dev/null)"
+rm "$REPOS/broken.toml"
+acme_config
+
 mreset
 gset repo '.squashMergeAllowed = false'
 asks "a method the repository's settings disallow asks" "the repository's settings do not allow a squash"
@@ -1675,6 +1694,14 @@ eq "with a broken repo config it exits 2, not knowing what is protected, and com
   "exit 2|keel cannot tell which branches are protected here: \`keel config\` says why|$ship_head" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)"
 rm "$REPOS/broken.toml"
+# after.push and after.pr log what they ran to $T/after-log, and after.push
+# prints a line for the facts; an argument replaces after.push.
+ship_after_config() {
+  local push="echo push {pr} >>$T/after-log; echo pushed {pr}"
+  acme_config "after.push = \"${1:-$push}\"" "after.pr = \"echo pr {pr} >>$T/after-log\""
+}
+afters() { shipped "$1" '[.after[]? | "\(.on) \(.pr) \(.exit // .skipped // .refused) \(.output // "")"] | join(",")'; }
+ship_after_config
 res=$(ks_ commit --files a.txt --message "$T/ship-msg")
 eq "commit commits exactly the named files with the message" "exit 0|committed|a.txt|Add a|?? b.txt" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(git -C "$SR" show --name-only --format= HEAD)|$(git -C "$SR" log -1 --format=%s)|$(git -C "$SR" status --short)"
@@ -1700,6 +1727,7 @@ eq "after a failed verdict it exits 2 with the reason and the verdict's findings
 res=$(ks_ push --skip-verify "docs only")
 eq "--skip-verify pushes and names the skip" "exit 0|pushed|skipped: docs only|$(git -C "$SR" rev-parse HEAD)" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+eq "a push to a branch with no PR runs no after-command" "|" "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
 res=$(ks_ push --skip-verify again)
 eq "with nothing new, push exits 2" "exit 2|nothing to push: origin/feature/ship is already at HEAD" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)"
@@ -1712,12 +1740,31 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "pr, with a pass for this code, pushes and opens the PR into the base" \
   "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file $T/ship-body" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")"
+eq "the new PR runs after.pr once, with {pr} filled in, and not after.push" "pr 7|pr 7 0 |echo pr 7 >>$T/after-log" \
+  "$(cat "$T/after-log")|$(afters "$res")|$(shipped "$res" '.after[0].command')"
+rm "$T/after-log"
 echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop"}]' >"$T/ship-prs.json"
 echo c2 >"$SR/c.txt"
 res=$(ks_ pr --files c.txt --message "$T/ship-msg-c" --skip-verify "trial")
 eq "with a PR already open it pushes, prints its URL and opens no other" \
   "exit 0|pushed|https://github.test/acme/app/pull/7|1|$(git -C "$SR" rev-parse HEAD)" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .pr)|$(wc -l <"$T/ship-creates")|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+eq "and counts as a push, running after.push for it" "push 7|push 7 0 pushed 7" "$(cat "$T/after-log")|$(afters "$res")"
+rm "$T/after-log"
+echo c2b >"$SR/c.txt"
+res=$(ks_ push --files c.txt --message "$T/ship-msg-c" --skip-verify "trial")
+eq "a push to a branch with an open PR runs after.push for it" "exit 0|pushed|push 7|push 7 0 pushed 7" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(cat "$T/after-log")|$(afters "$res")"
+rm "$T/after-log"
+ship_after_config 'echo broke; exit 3'
+res=$(ks_ pr --skip-verify "trial")
+eq "a failing after-command is reported, and the push still succeeds" "exit 0|pushed|push 7 3 broke" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(afters "$res")"
+ship_after_config "cd \$SOMEWHERE && git merge x; echo ran >>$T/after-log"
+res=$(ks_ pr --skip-verify "trial")
+eq "an after-command git-guard refuses is reported and not run" "exit 0|pushed|true||null" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" '.after[0].refused | test("cannot tell which branch")')|$(cat "$T/after-log" 2>/dev/null)|$(shipped "$res" '.after[0].exit')"
+ship_after_config
 echo '[{"number":6,"state":"MERGED","url":"https://github.test/acme/app/pull/6","baseRefName":"develop"}]' >"$T/ship-prs.json"
 echo c3 >"$SR/c.txt"
 ship_head=$(git -C "$SR" rev-parse HEAD)
@@ -1750,6 +1797,8 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "exit 0|opened|pr create --draft --base develop --title Ship things --body-file $T/ship-body" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
+eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
+  "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
 (cd "$SR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: none\n\nNotes.\n' >"$T/ship-none-contract.md"
 (cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-none-contract.md" >/dev/null)
@@ -1776,6 +1825,7 @@ mkdir -p "$SR/dir" && echo g >"$SR/dir/g.txt"
 res=$(ks_ commit --files dir --message "$T/ship-msg")
 eq "a directory in --files exits 2, staging nothing" "exit 2|--files names a directory, dir: name each file this work touched|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" diff --cached --name-only)"
+acme_config
 rm -f "$T/stubs/gh"
 
 section "review"

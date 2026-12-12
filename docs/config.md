@@ -4,7 +4,7 @@ keel learns how to work in a repository from a config file in `~/.keel/you/repos
 Skills and scripts read the facts they need, such as the base branch, the checks or the stack, in one call to `keel config`.
 The file holds facts and commands only; anything that takes judgment stays in the prose rules beside it.
 
-keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), provisioning (`keel provision`), the checks (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), and the rules a session gets.
+keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), the merge method each target takes (`keel merge`), provisioning (`keel provision`), the checks (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), the commands after a push or a new pull request (`keel ship`), and the rules a session gets.
 
 ## Where it lives and how it matches
 
@@ -56,8 +56,8 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `e2e.dir` | path | where the browser tests live |
 | `e2e.name` | string | how a spec file is named |
 | `e2e.login` | path | the file that signs a test in |
-| `after.push` | command | runs after a push to a branch with an open pull request |
-| `after.pr` | command | runs after a pull request is opened |
+| `after.push` | command | runs after `keel ship` pushes to a branch with an open pull request, with `{pr}` |
+| `after.pr` | command | runs after `keel ship pr` opens a pull request, with `{pr}` |
 | `repo.roles` | list of strings | the roles a change can be seen as |
 | `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them |
 | `repo.<name>` | path | any other key names a path in the repository, such as `testing` or `schema` |
@@ -101,6 +101,26 @@ The brief ends with which checks ran, each one's exit, and whether it ran now, w
 
 Which tests a diff reaches is the repository's call, made by its own commands, and keel adds no selection of its own.
 A selector should fail safe to a full run when it cannot tell.
+
+## keel ship and keel merge
+
+`keel ship push` and `keel ship pr` run the config's after-commands, so a step such as asking a review bot to look again is never left for the agent to remember.
+
+- `after.push` runs after a push to a branch with an open pull request, once for each one open from it, with `{pr}` filled in with its number.
+  `keel ship pr` on a branch whose pull request is already open is a push, so it runs `after.push`.
+  A push to a branch with no open pull request runs nothing.
+- `after.pr` runs after `keel ship pr` opens a pull request, with `{pr}` filled in with the new one's number, and `after.push` does not.
+
+Both are read before anything is committed or pushed, so a config keel cannot read stops the ship before it pushes.
+`{pr}` is shell-quoted, and the command goes to git-guard as it will run, then runs with `bash -c` from the tree's top, for up to 120 seconds.
+`keel ship`'s facts carry each one under `after`: the command, the `on` hook, the `pr`, and its `exit` and the last 40 lines of its `output`.
+An after-command that fails is reported there and leaves the push and the pull request as they are, and `keel ship` still succeeds.
+One git-guard refuses is not run, and is reported with git-guard's reason as `refused`.
+Inside a contracted run none runs, since a contract's grants never cover one, and each is reported as `skipped`.
+The ask to push or open the pull request covers its after-commands.
+
+`keel merge <squash|commit>` reads `branches.merge` for the pull request's base, and when it names the other method, exits 2 saying which the base takes, such as `staging takes a merge commit: keel merge commit`.
+`squash` is a squash and `commit` a merge commit; a base with no entry takes either.
 
 ## keel config
 
