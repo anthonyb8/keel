@@ -38,7 +38,7 @@ Each transcript's totals are cached under `~/.local/state/keel/stats-cache/`, ke
 - **A skill invoked directly** counts too: one you typed as `/name`, or one the agent called through its Skill tool, when `name` is installed under `~/.keel/claude/skills/`.
   The invocation holds the calls, time and tokens that follow it until the next message you type or the run's next step, whichever comes first.
   An agent loading the skill you just typed is that same run, and a skill invoked inside the step that runs it adds its time to that skill but not another run.
-  Claude Code's own commands, such as `/login`, and other packs' skills are left out.
+  Claude Code's own commands, such as `/login`, and a repository's own skills are left out.
 - **What started a run** is the installed skill invoked directly that held the work when its `keel run start` ran, such as `/keel-pickup`, else the router.
   Step texts come from the playbook files as they are now, so a run that followed an older version is named by the current one.
 - **A run of a skill** is a run entering the step that runs it, found from the `keel run start` and `keel run step <n> doing` calls in the transcript that ran, a `keel run step <n> done` or `skip` with `--next` entering step n+1. A start counts only when a run folder for its playbook began while the call ran, so a start keel refused, or text that only mentions one, counts nothing; a call the user denied or a hook refused never ran. A compound command that failed on another part still moved the run.

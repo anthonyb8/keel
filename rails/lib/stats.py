@@ -719,7 +719,7 @@ def skills(all_sessions: list[Session], steps: dict[str, dict[int, str]], instal
                 continue
             playbook, _, n = i["step"].rpartition(" ")
             in_step = skill_of(playbook, int(n), steps) if playbook and n.isdigit() else None
-            # Claude Code's own commands and other packs' skills are not keel's
+            # Claude Code's own commands and a repository's own skills are not keel's
             # library: their time inside a step stays that step's, and outside
             # one it is no skill's.
             name = i["skill"] if i["skill"] in installed else in_step

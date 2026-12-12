@@ -39,7 +39,7 @@ It checks every citation against the transcript, drops what it cannot find, merg
  "edit": "the file and the exact change"}
 ```
 
-The levels, strongest first: `rails` makes it impossible, in rails or git-guard; `check` catches it with a hook, test or check; `playbook` is a playbook step; `skill` a skill line; `rule` a line in `rules/keel.md`, the user's `~/.keel/you/CLAUDE.md` or `OPINIONS.md`, or a pack's `rules.md`.
+The levels, strongest first: `rails` makes it impossible, in rails or git-guard; `check` catches it with a hook, test or check; `playbook` is a playbook step; `skill` a skill line; `rule` a line in `rules/keel.md`, the user's `~/.keel/you/CLAUDE.md` or `OPINIONS.md`, or a repository's rules file in `~/.keel/you/repos`.
 A "no playbook fits" shape becomes a finding at level `playbook` keyed `playbook:<shape>`.
 Reuse a key from `~/.local/state/keel/learning/seen.tsv` when the finding is the same class of mistake, so the twice rule can see it.
 
@@ -60,5 +60,5 @@ List the Held and Rejected items in one line each. Then stop, and let the user p
 
 Apply only the approved edits, in a keel worktree on a branch named for the reflection (`EnterWorktree name=reflect/<date>-<slug>` in the keel repository), uncommitted, ready for `/keel-ship`.
 Never edit `~/.keel/claude` directly: every change to keel is reviewed like code.
-An edit to a pack's `rules.md` is shown as a diff for the user to apply, until packs move into their repositories.
+An edit to a repository's rules file or repo config in `~/.keel/you/repos` is shown as a diff for the user to apply.
 A change under `method/` or `trust/` needs an eval result before its PR can pass CI: say so, and offer `keel eval <playbook> --variant <the worktree>`.

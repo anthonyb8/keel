@@ -13,11 +13,14 @@ trap 'rm -rf "$T"' EXIT
 # shellcheck source=tests/lib.sh
 source "$ROOT/tests/lib.sh"
 
-# A HOME of its own holding only the map, and two repositories whose origins
-# look like keel's and Endo's, so each resolves to its workspace.
+# A HOME of its own holding only a repo config per workspace, and two
+# repositories whose origins look like keel's and Endo's, so each resolves to
+# its workspace.
 export HOME="$T/home"
-mkdir -p "$HOME/.config/keel"
-printf '*github.com[/:]anthonyb8/* ANB LINEAR_API_KEY_PERSONAL\n*github.com[/:]endoox/* END LINEAR_API_KEY_WORK\n' >"$HOME/.config/keel/linear"
+REPOS="$HOME/.keel/you/repos"
+mkdir -p "$REPOS"
+printf '%s\n' 'match = ["*github.com[/:]anthonyb8/*"]' '[linear]' 'team = "ANB"' 'key = "LINEAR_API_KEY_PERSONAL"' >"$REPOS/anthonyb8.toml"
+printf '%s\n' 'match = ["*github.com[/:]endoox/*"]' '[linear]' 'team = "END"' 'key = "LINEAR_API_KEY_WORK"' >"$REPOS/endo.toml"
 for r in anthonyb8/keel endoox/app; do
   git init -q "$T/$r"
   git -C "$T/$r" remote add origin "git@github.com:$r.git"

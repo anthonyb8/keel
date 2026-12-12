@@ -9,10 +9,10 @@
 #                             switch to it; the newest 5 are kept
 #   keel rollback             switch back to the version in use before the last switch
 #   keel use <path|version>   switch to a checkout, such as ~/keel to develop keel, or a release
-#   keel pack [dir]           print the pack that owns dir (default: the current directory)
-#   keel base [dir]           print the base branch that pack names, if any
+#   keel base [dir]           print the base branch of the repository at dir (default: the current
+#                             one): its repo config's branches.base, else the default branch
 #   keel protected [dir]      print the branches no session may move: the base, the default
-#                             branch and the pack's `protected` list
+#                             branch and the repo config's branches.protected
 #   keel config [key] [--json] [--sources] [dir]
 #                             how keel works in the repository at dir (default: the current one): the
 #                             first ~/.keel/you/repos/*.toml whose `match` globs its origin, over keel's
@@ -20,7 +20,8 @@
 #                             where each came from; docs/config.md
 #   keel config check [file]  check a config file, else the one this repository matches, against this
 #                             tree: unknown keys, wrong types, missing paths and package.json scripts
-#   keel provision [dir]      prepare a fresh worktree: the pack's provision script, else the default
+#   keel provision [dir]      prepare a fresh worktree: the repo config's provision.run, else npm ci
+#                             when the tree has a package-lock.json
 #   keel sweep [--apply]      return idle keel-leased trees in this repo's pool that hold no work,
 #                             and release the stacks of trees already returned
 #   keel linear <verb> ...    Linear for this repository's workspace, over its API:
@@ -33,8 +34,7 @@
 #                               comment <ID> --body <file>
 #                               relate <A> blocks <B>
 #                               project create|get|order|update <name or code, such as P-ANB-12> [--summary <s>] [--body <file>]
-#   keel template [name] [dir]
-#                             print the feature, bug or project template that applies in dir; no name lists them
+#   keel template [name]      print keel's feature, bug or project template; no name lists them
 #   keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]
 #                             start a run in this tree, recorded under ~/.local/state/keel/runs, with
 #                             the playbook's numbered steps unless --steps names a file of them
@@ -53,7 +53,7 @@
 #                             write keel stats as one page under ~/.local/state/keel and open it
 #   keel verdict [--json]     the last keel-verifier's verdict for this tree; passes only on a pass at HEAD
 #   keel verify-brief         what a verifier starts from: base, commits, diff stat, and the done
-#                             check's and the pack's checks' results, cached by the code they ran on
+#                             check's and the repo config's checks.fast results, cached by the code they ran on
 #   keel issue begin [ID]     issue steps 1 and 2: the ID, else the branch's, its state and open
 #                             blockers, and go (exit 0), or stop or ask (exit 2) with why
 #   keel ship commit --files <path>... --message <file>
@@ -73,8 +73,8 @@
 #                             /keel-reflect's twice rule and level order: accepted, held and rejected
 #   keel eval <playbook> [--variant <keel checkout>] [-n <runs>]
 #                             blind evals of a playbook, installed keel against a variant; learning/eval.sh
-#   keel stack up [args]      start this tree's stack detached through the pack's stack script,
-#                             wait until it serves, print its URL; args go to the script
+#   keel stack up [args]      start this tree's stack detached through the repo config's stack.run,
+#                             wait until stack.url serves, print it; args are added to stack.run
 #   keel stack down           stop it
 #   keel stack release        free what the stack keeps after down, such as its database
 #   keel stack status         print its URL when it is running, fail when it is not
@@ -82,8 +82,8 @@
 #                             run command (default: npx playwright test) in the Playwright image,
 #                             on no network but this tree's stack ports, relayed in through Unix sockets
 #   keel hook <name>          Claude Code hook entry point, event JSON on stdin:
-#                               context          SessionStart (the router and pack rules) and
-#                                                SubagentStart (pack rules only)
+#                               context          SessionStart (the router and the repository's rules)
+#                                                and SubagentStart (its rules only)
 #                               worktree-create  WorktreeCreate
 #                               worktree-remove  WorktreeRemove
 #                               subagent-stop    SubagentStop
@@ -92,9 +92,8 @@
 #                               stop             Stop: holds a contracted run's turn until its done check passes
 #   keel help                 print this help
 #
-# A pack is a directory registered under $KEEL_PACKS (default
-# ~/.config/harness/packs, read-only), shared with harness until packs move
-# into their repositories.
+# What keel knows of a repository, such as its base, its checks and its stack,
+# comes from its repo config in ~/.keel/you/repos; docs/config.md.
 # shellcheck disable=SC2016 # keel linear's GraphQL documents hold literal $variables
 set -euo pipefail
 
@@ -106,7 +105,6 @@ set -euo pipefail
 # harness's claude:, so neither system's sweep or stop hook can return a tree
 # the other holds.
 
-PACKS_DIR="${KEEL_PACKS:-$HOME/.config/harness/packs}"
 LIB_DIR="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/lib"
 KEEL_ROOT="$(dirname "$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")")"
 METHOD_DIR="$KEEL_ROOT/method"
@@ -124,6 +122,7 @@ VERSIONS_KEPT=5
 RUNS_DIR="$STATE_DIR/runs"
 STALE_FILE="$STATE_DIR/stale"
 VERDICTS_DIR="$STATE_DIR/verdicts"
+REPOS_DIR="$HOME/.keel/you/repos"
 
 die() {
   echo "keel: $*" >&2
@@ -135,69 +134,27 @@ usage() {
   awk 'NR>1 && /^# shellcheck/ {next} NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
 }
 
-# Prints the pack whose `match` file has a glob matching the origin remote of
-# the repository at $1, or nothing when no pack claims it. Keyed on the remote
-# rather than the path, so every worktree and every clone of a repository
-# resolves to the same pack without a file in any of them.
-pack_for() {
-  local dir="$1" remote pack pattern
-  remote=$(git -C "$dir" remote get-url origin 2>/dev/null) || return 0
-  for pack in "$PACKS_DIR"/*/; do
-    [[ -f "$pack/match" ]] || continue
-    while IFS= read -r pattern || [[ -n "$pattern" ]]; do
-      [[ -z "$pattern" || "$pattern" == \#* ]] && continue
-      # shellcheck disable=SC2053 # the pattern is a glob on purpose
-      if [[ "$remote" == $pattern ]]; then
-        echo "${pack%/}"
-        return 0
-      fi
-    done <"$pack/match"
-  done
+# config_get <key> <dir>: one value from the repo config of the repository at
+# dir, as `keel config` prints it: a list one item per line, nothing when it is
+# unset. It fails, with config.py's message, when any config file is broken, so
+# callers stop rather than read an error as an unset value. Both arguments are
+# always passed, since a lone argument could be read as either.
+config_get() {
+  python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" "$1" "$2"
 }
 
-# A pack covers several repositories and not every one has the pack's base, so
-# a repository without it keeps its own default rather than failing to lease.
-base_for() {
-  local pack base
-  pack=$(pack_for "$1")
-  [[ -n "$pack" && -f "$pack/base" ]] || return 0
-  base=$(tr -d '[:space:]' <"$pack/base")
-  if git -C "$1" rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null; then
-    echo "$base"
-  fi
-}
-
-# The base is protected only where the repository has it, like base_for. A
-# clone with no origin/HEAD cannot say which branch is the default, so main and
-# master both count rather than neither.
-protected_for() {
-  local dir="$1" pack head
-  {
-    base_for "$dir"
-    if head=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
-      echo "${head#origin/}"
-    else
-      printf 'main\nmaster\n'
-    fi
-    pack=$(pack_for "$dir")
-    if [[ -n "$pack" && -f "$pack/protected" ]]; then
-      grep -Ev '^[[:space:]]*(#|$)' "$pack/protected" | tr -d '[:blank:]'
-    fi
-  } | sort -u
-}
-
-# A pack's provision script replaces the default rather than adding to it, so
-# a pack never has to undo a step it does not want.
+# Runs provision.run from the tree's top. keel's own default, npm ci, is
+# skipped while the lockfile and Node are unchanged, so a reused pool tree does
+# not reinstall; a command the config names always runs.
 provision() {
-  local dir="$1" pack
-  pack=$(pack_for "$dir")
-  if [[ -n "$pack" && -x "$pack/provision" ]]; then
-    (cd "$dir" && "$pack/provision")
-    return
-  fi
-  if [[ -f "$dir/package-lock.json" ]]; then
-    npm_ci "$dir"
-  fi
+  local dir="$1" top run
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || top="$dir"
+  run=$(python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" provision.run --json --sources "$dir") || return 1
+  case "$(jq -r '.sources["provision.run"] // "unset"' <<<"$run")" in
+  unset) ;;
+  default) npm_ci "$top" ;;
+  *) (cd "$top" && bash -c "$(jq -r .value <<<"$run")") ;;
+  esac
 }
 
 # A reused pool tree keeps its node_modules, so npm ci runs only when the
@@ -212,16 +169,17 @@ npm_ci() {
   (cd "$dir" && npm ci) && echo "$want" >"$stamp"
 }
 
-# Injects keel's router into every main session, and the owning pack's
-# rules.md into every session and subagent. Runs for SessionStart, which fires
-# on startup, resume, /clear and after compaction, and for SubagentStart,
-# because a subagent gets no SessionStart of its own and would otherwise work
-# without the rules its parent was given. A subagent gets no router: it carries
-# out one step of its parent's playbook, so it is told to follow its brief.
-# Packs are shared with harness until row 11, so their rules may name
-# `harness <verb>`; the note maps those onto keel.
+# Injects keel's router into every main session, and the repository's rules
+# into every session and subagent: the file its repo config's `rules` names,
+# headed with the config file, and a few facts from the config. Runs for
+# SessionStart, which fires on startup, resume, /clear and after compaction,
+# and for SubagentStart, because a subagent gets no SessionStart of its own and
+# would otherwise work without the rules its parent was given. A subagent gets
+# no router: it carries out one step of its parent's playbook, so it is told to
+# follow its brief. A broken config never stops a session: it starts told why
+# it has no rules.
 hook_context() {
-  local input event cwd pack context=""
+  local input event cwd config file rules context=""
   input=$(cat)
   event=$(jq -r .hook_event_name <<<"$input")
   cwd=$(jq -r .cwd <<<"$input")
@@ -230,9 +188,24 @@ hook_context() {
   else
     context=$(cat "$METHOD_DIR/router.md")
   fi
-  pack=$(pack_for "$cwd")
-  if [[ -n "$pack" && -f "$pack/rules.md" ]]; then
-    context+=$'\n\n'"Rules from the $(basename "$pack") pack, which owns this repository. They hold alongside ~/.keel/claude/CLAUDE.md and win where the two disagree. This is a keel session: where these rules name \`harness <verb>\`, run \`keel <verb>\` instead, and where they say to gate before a push, run \`/keel-verify\`."$'\n\n'"$(cat "$pack/rules.md")"
+  # Run from cwd with no key, so no argument can be taken for a key.
+  if ! config=$(cd "$cwd" 2>&1 && python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" --json --sources 2>&1); then
+    context+=$'\n\n'"keel cannot read the repo config in ~/.keel/you/repos, so this session has no repository rules and keel's commands here fail until it is fixed: ${config//keel: /}"
+  elif file=$(jq -r '.sources.match // empty' <<<"$config") && [[ -n "$file" ]]; then
+    rules=$(jq -r '.value.rules // empty' <<<"$config")
+    if [[ -n "$rules" && -f "$REPOS_DIR/$rules" ]]; then
+      context+=$'\n\n'"Rules for this repository, from ~/.keel/you/repos/$rules, which its repo config $file names. They hold alongside ~/.keel/claude/CLAUDE.md and win where the two disagree."$'\n\n'"$(cat "$REPOS_DIR/$rules")"
+    elif [[ -n "$rules" ]]; then
+      context+=$'\n\n'"This repository's config, $file, names the rules file $rules, which ~/.keel/you/repos does not have, so this session has no repository rules."
+    fi
+    context+=$'\n\n'"Facts from $file, as \`keel config\` prints them:"$'\n'"$(jq -r '.value | [
+        (.branches.base // empty | "- base: \(.)"),
+        (.branches.protected // empty | "- protected branches: \(join(", "))"),
+        (.checks.fast // empty | "- checks.fast: \(.)"),
+        (.stack.sign_in // empty | "- stack.sign_in: \(.)"),
+        (.e2e.run // empty | "- e2e.run: \(.)"),
+        (.repo // {} | to_entries[] | select(.key != "roles" and .key != "skills") | "- repo.\(.key): \(.value)")
+      ] | join("\n")' <<<"$config")"
   fi
   jq -n --arg event "$event" --arg context "$context" \
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
@@ -257,7 +230,7 @@ hook_worktree_create() {
     return
   fi
 
-  base=$(base_for "$cwd")
+  base=$(config_get branches.base "$cwd") || exit 1
   local args=(get --lease --lease-holder "keel:$name")
   [[ -n "$base" ]] && args+=(--base "$base")
 
@@ -391,16 +364,26 @@ stack_alive() {
   kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null
 }
 
-# Starts the pack's `stack run` under setsid and nohup, so it outlives the
-# Claude session and the terminal that started it, and the person can open it
-# after the agent has finished. Ready means the pack's `stack url` answers
-# HTTP, since a stack that prints its URL can still be minutes from serving.
+# stack_command <top> <field>: the repo config's stack.<field> for the tree,
+# dying when it is unset or the config cannot be read.
+stack_command() {
+  local cmd
+  cmd=$(config_get "stack.$2" "$1") || exit 1
+  [[ -n "$cmd" ]] || die "the repo config for $1 sets no stack.$2: add it under [stack] in its file in ~/.keel/you/repos"
+  echo "$cmd"
+}
+
+# Starts the config's stack.run from the tree's top under setsid and nohup, so
+# it outlives the Claude session and the terminal that started it, and the
+# person can open it after the agent has finished. Ready means the URL
+# stack.url prints answers HTTP, since a stack that prints its URL can still be
+# minutes from serving.
 stack_up() {
-  local dir="$1" top pack state url deadline
+  local dir="$1" top run url_cmd state url deadline
   shift
   top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $dir"
-  pack=$(pack_for "$top")
-  [[ -n "$pack" && -x "$pack/stack" ]] || die "no pack with a stack script owns $top"
+  run=$(stack_command "$top" run) || exit 1
+  url_cmd=$(stack_command "$top" url) || exit 1
   state=$(stack_state "$top")
   mkdir -p "$state"
 
@@ -409,7 +392,8 @@ stack_up() {
   else
     (
       cd "$top"
-      setsid nohup "$pack/stack" run "$@" >"$state/log" 2>&1 </dev/null &
+      # The arguments are added to the command as words of their own.
+      setsid nohup bash -c "$run"' "$@"' keel-stack "$@" >"$state/log" 2>&1 </dev/null &
       echo $! >"$state/pid"
     )
     rm -f "$state/url"
@@ -417,7 +401,7 @@ stack_up() {
 
   deadline=$((SECONDS + ${KEEL_STACK_TIMEOUT:-900}))
   for (( ; ; )); do
-    url=$(cd "$top" && "$pack/stack" url 2>/dev/null) || url=""
+    url=$(cd "$top" && bash -c "$url_cmd" 2>/dev/null) || url=""
     if [[ -n "$url" ]] && curl -s -o /dev/null --max-time 5 "$url"; then
       break
     fi
@@ -436,7 +420,7 @@ stack_up() {
   echo "log: $state/log" >&2
 }
 
-# Stops what `stack run` keeps in the foreground. Anything the script detached
+# Stops what stack.run keeps in the foreground. Anything the command detached
 # on purpose, such as a local database, stays up like any other local database.
 stack_down() {
   local state pid
@@ -455,16 +439,20 @@ stack_down() {
   rm -f "$state/pid" "$state/url"
 }
 
-# Frees what the pack's stack keeps after `stack down` on purpose, such as a
-# local database and its claim on a shared port range, so a tree going back to
-# the pool holds nothing. A pack whose stack has no `release` exits 2, which
-# means there is nothing to free.
+# Frees what the stack keeps after `stack down` on purpose, such as a local
+# database and its claim on a shared port range, so a tree going back to the
+# pool holds nothing: the config's stack.release, run from the tree's top. A
+# release that exits 2 had nothing to free. A config that cannot be read leaves
+# the stack unreleased, saying so, rather than stop the tree's return.
 stack_release() {
-  local top pack code=0
+  local top release code=0
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
-  pack=$(pack_for "$top")
-  [[ -n "$pack" && -x "$pack/stack" ]] || return 0
-  (cd "$top" && "$pack/stack" release) >&2 || code=$?
+  if ! release=$(config_get stack.release "$top"); then
+    echo "keel: the repo config for $top cannot be read, so its stack was not released" >&2
+    return 0
+  fi
+  [[ -n "$release" ]] || return 0
+  (cd "$top" && bash -c "$release") >&2 || code=$?
   case "$code" in
   0) echo "released the stack of $top" >&2 ;;
   2) ;;
@@ -488,12 +476,12 @@ stack_status() {
 # in a container on `--network none`. The browser on the host's network sees
 # every Docker interface come and go and aborts in-flight requests with
 # ERR_NETWORK_CHANGED; in a namespace of its own it sees only `lo`. The ports
-# the pack's `stack ports` names are relayed in through Unix sockets in a
+# the config's stack.ports prints are relayed in through Unix sockets in a
 # directory both sides mount, so the app keeps the URLs it was configured with.
 # KEEL_E2E_STACK names another tree whose running stack to drive, so a
 # checkout without a stack of its own tests against it without writing there.
 e2e() {
-  local env=() ports=() top pack port version image name dir code=0
+  local env=() ports=() top ports_cmd port version image name dir code=0
   while [[ "${1:-}" == -e ]]; do
     [[ "${2:-}" == *=* ]] || die "usage: keel e2e [-e NAME=VALUE]... [command...]"
     env+=(-e "$2")
@@ -503,12 +491,11 @@ e2e() {
   (($#)) || set -- npx playwright test
 
   top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $PWD"
-  pack=$(pack_for "$top")
-  [[ -n "$pack" && -x "$pack/stack" ]] || die "no pack with a stack script owns $top"
+  ports_cmd=$(stack_command "$top" ports) || exit 1
   while read -r _ port; do
     [[ "$port" =~ ^[0-9]+$ ]] && ports+=("$port")
-  done < <(cd "${KEEL_E2E_STACK:-$top}" && "$pack/stack" ports)
-  ((${#ports[@]})) || die "the pack's \`stack ports\` named no ports for ${KEEL_E2E_STACK:-$top}; has its stack started there?"
+  done < <(cd "${KEEL_E2E_STACK:-$top}" && bash -c "$ports_cmd")
+  ((${#ports[@]})) || die "stack.ports named no ports for ${KEEL_E2E_STACK:-$top}; has its stack started there?"
   version=$(jq -r .version "$top/node_modules/@playwright/test/package.json" 2>/dev/null) ||
     die "no @playwright/test installed in $top"
   image="mcr.microsoft.com/playwright:v$version-noble"
@@ -559,37 +546,20 @@ hook_git_guard() {
 }
 
 # Linear, over its GraphQL API, for any workspace. The repository picks the
-# workspace: ~/.config/keel/linear maps an origin glob to a team key and the
-# name of the env var holding that workspace's API key, matched like a pack's
-# `match`. A pack's `linear` file still names the team for the repositories it
-# owns. The key goes to curl in a header file, never on a command line, and no
-# message ever prints it.
+# workspace: its repo config's [linear] names the team and the env var holding
+# that workspace's API key. The key goes to curl in a header file, never on a
+# command line, and no message ever prints it.
 LINEAR_URL="${KEEL_LINEAR_URL:-https://api.linear.app/graphql}"
-LINEAR_MAP="$HOME/.config/keel/linear"
 
 # Prints "<team> <key env>" for the repository at $1, or dies saying what to
 # add or set.
 linear_target() {
-  local dir="$1" remote glob team env pack line
-  remote=$(git -C "$dir" remote get-url origin 2>/dev/null) ||
-    die "no origin remote in $dir, so no Linear workspace maps to it"
-  if [[ -f "$LINEAR_MAP" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ -z "${line// /}" || "$line" == \#* ]] && continue
-      read -r glob team env _ <<<"$line"
-      # shellcheck disable=SC2053 # the pattern is a glob on purpose
-      if [[ "$remote" == $glob ]]; then
-        pack=$(pack_for "$dir")
-        if [[ -n "$pack" && -f "$pack/linear" ]]; then
-          team=$(tr -d '[:space:]' <"$pack/linear")
-        fi
-        [[ -n "$team" && -n "$env" ]] || die "malformed line in ~/.config/keel/linear: $line"
-        echo "$team $env"
-        return
-      fi
-    done <"$LINEAR_MAP"
-  fi
-  die "no Linear workspace maps to origin $remote; add a line to ~/.config/keel/linear: <origin glob> <team key> <API key env var>"
+  local dir="$1" team env
+  team=$(config_get linear.team "$dir") || exit 1
+  env=$(config_get linear.key "$dir") || exit 1
+  [[ -n "$team" && -n "$env" ]] ||
+    die "no Linear team and key for $dir: add [linear] with team and key, the API key's env var, to a file in ~/.keel/you/repos that matches its origin"
+  echo "$team $env"
 }
 
 # Sends the JSON request body in file $1 and prints the response's data, or
@@ -697,9 +667,7 @@ issue_cmd() { # issue begin [ID]
   project=$(jq -r '.project.name // ""' <<<"$issue")
   # A blocker in the same project counts as cleared inside a project build once
   # a commit on this branch has a headline starting with its ID.
-  base=$(base_for "$PWD")
-  [[ -n "$base" ]] || base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=""
-  base=${base#origin/}
+  base=$(config_get branches.base "$PWD") || exit 1
   ref=""
   if [[ -n "$base" ]] && git rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then ref="origin/$base"; fi
   cleared=$([[ -z "$ref" ]] || git log --format=%s "$ref..HEAD" | { grep -oE '^[A-Z]+-[0-9]+' || true; } | sort -u | jq -Rsc 'split("\n")[:-1]')
@@ -1026,29 +994,18 @@ use() {
   fi
 }
 
-# A pack's template replaces the core's of the same name rather than merging
-# into it, like provision, so a pack can put its own sections where they belong
-# instead of appending them.
 template_for() {
-  local name="$1" dir="$2" pack
+  local name="$1"
   [[ "$name" =~ ^[a-z0-9-]+$ ]] || die "not a template name: $name"
-  pack=$(pack_for "$dir")
-  if [[ -n "$pack" && -f "$pack/templates/$name.md" ]]; then
-    cat "$pack/templates/$name.md"
-  elif [[ -f "$TEMPLATES_DIR/$name.md" ]]; then
-    cat "$TEMPLATES_DIR/$name.md"
-  else
-    die "no template named $name; \`keel template\` lists them"
-  fi
+  [[ -f "$TEMPLATES_DIR/$name.md" ]] || die "no template named $name; \`keel template\` lists them"
+  cat "$TEMPLATES_DIR/$name.md"
 }
 
 template_names() {
-  local pack f
-  pack=$(pack_for "$1")
-  for f in "$TEMPLATES_DIR"/*.md ${pack:+"$pack"/templates/*.md}; do
-    [[ -f "$f" ]] || continue
+  local f
+  for f in "$TEMPLATES_DIR"/*.md; do
     basename "$f" .md
-  done | sort -u
+  done
 }
 
 # Runs: every task a playbook routes is a run, recorded outside the tree in
@@ -1667,16 +1624,12 @@ event_log() { # event_log <exit code>
 # result is cached by the code it ran on, HEAD^{tree}, and a dirty tree is
 # never cached, since that key does not cover uncommitted files.
 verify_brief() {
-  local tree code dirty base ref pack dir done_cmd cmd
-  local -a checks=()
+  local tree code dirty base fast ref dir done_cmd
   tree=$(tree_of "$PWD")
   code=$(git -C "$tree" rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null) || die "$tree has no commit to verify"
   dirty=$(git -C "$tree" status --porcelain)
-  base=$(base_for "$tree")
-  if [[ -z "$base" ]]; then
-    base=$(git -C "$tree" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || base=""
-    base=${base#origin/}
-  fi
+  base=$(config_get branches.base "$tree") || exit 1
+  fast=$(config_get checks.fast "$tree") || exit 1
   ref=""
   if [[ -n "$base" ]] && git -C "$tree" rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then
     ref="origin/$base"
@@ -1703,21 +1656,16 @@ verify_brief() {
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
     done_cmd=$(contract_field "$dir/contract.md" "done")
   fi
-  pack=$(pack_for "$tree")
-  if [[ -n "$pack" && -f "$pack/checks" ]]; then
-    mapfile -t checks < <(grep -Ev '^[[:space:]]*(#|$)' "$pack/checks")
-  fi
   if [[ -n "$done_cmd" ]]; then
     brief_check "done check" "$done_cmd" "$tree" "$code" "$dirty"
   else
     echo "done check: none"
   fi
-  if ((${#checks[@]} == 0)); then
-    if [[ -n "$pack" ]]; then echo "checks: none; the pack has no checks file"; else echo "checks: none; no pack owns this repository"; fi
+  if [[ -n "$fast" ]]; then
+    brief_check check "$fast" "$tree" "$code" "$dirty"
+  else
+    echo "checks: none; the repo config sets no checks.fast"
   fi
-  for cmd in "${checks[@]}"; do
-    brief_check check "$cmd" "$tree" "$code" "$dirty"
-  done
 }
 
 brief_check() { # brief_check <label> <command> <tree> <code> <dirty>
@@ -1772,7 +1720,7 @@ ship_guard() { # ship_guard <tree> <command...>: asks git-guard about the comman
 
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
-  local verb="${1:-}" message="" title="" body="" skip="" tree branch dir contracted=false sha out staged extra base prs open url f
+  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs open url f
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
   case "$verb" in commit | push | pr) shift ;; *) die "$usage" ;; esac
@@ -1803,7 +1751,8 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   branch=$(git -C "$tree" branch --show-current)
   ship_fact branch "$(jq -cn --arg b "$branch" '$b')"
   [[ -n "$branch" ]] || ship_ask "HEAD is detached: ship from a branch"
-  if protected_for "$tree" | grep -qxF "$branch"; then ship_ask "$branch is protected: nothing ships from it"; fi
+  protected=$(config_get branches.protected "$tree") || ship_ask "keel cannot tell which branches are protected here: \`keel config\` says why"
+  if grep -qxF "$branch" <<<"$protected"; then ship_ask "$branch is protected: nothing ships from it"; fi
   dir=$(run_dir "$tree")
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then contracted=true; fi
   [[ "$contracted" == false || -z "$skip" ]] || ship_ask "a contracted run cannot skip verifying"
@@ -1812,11 +1761,8 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # For a PR, everything about it is settled before anything is committed or
   # pushed: the base, a PR the branch already has, and the title and body.
   if [[ "$verb" == pr ]]; then
-    base=$(base_for "$tree")
-    if [[ -z "$base" ]]; then
-      base=$(git -C "$tree" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || ship_ask "neither the pack nor origin names a base for the PR"
-      base=${base#origin/}
-    fi
+    base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
+    [[ -n "$base" ]] || ship_ask "neither the repo config nor origin names a base for the PR"
     ship_fact base "$(jq -R . <<<"$base")"
     prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName) || die "gh could not list PRs from $branch"
     ship_fact prs "$prs"
@@ -2023,7 +1969,7 @@ review_tree() { # review_tree <PR number>
   path=$( (cd "$top" && treehouse status --json) |
     jq -r --arg h "keel:review-$n" '[.[] | select(.status == "leased" and .lease_holder == $h)][0].path // empty')
   if [[ -z "$path" ]]; then
-    base=$(base_for "$top")
+    base=$(config_get branches.base "$top") || exit 1
     local args=(get --lease --lease-holder "keel:review-$n")
     [[ -n "$base" ]] && args+=(--base "$base")
     path=$(cd "$top" && treehouse "${args[@]}") || die "lease failed (pool exhausted? treehouse status)"
@@ -2208,7 +2154,7 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use pack base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
+HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
 NEEDS_VERB=" run linear stack ship issue merge review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
@@ -2224,9 +2170,8 @@ version) version ;;
 update) update "$@" ;;
 rollback) rollback ;;
 use) use "$@" ;;
-pack) pack_for "${1:-$PWD}" ;;
-base) base_for "${1:-$PWD}" ;;
-protected) protected_for "${1:-$PWD}" ;;
+base) config_get branches.base "${1:-$PWD}" ;;
+protected) config_get branches.protected "${1:-$PWD}" ;;
 config) exec python3 -I "$LIB_DIR/config.py" "$HOME/.keel/you/repos" "$@" ;;
 provision) provision "${1:-$PWD}" ;;
 sweep) sweep "${1:-}" ;;
@@ -2255,7 +2200,8 @@ reflect) reflect "$@" ;;
 eval) exec "$KEEL_ROOT/learning/eval.sh" "$@" ;;
 linear) event_start "linear${1:+ $1}" "$@"; linear "$@" ;;
 template)
-  if [[ -n "${1:-}" ]]; then template_for "$1" "${2:-$PWD}"; else template_names "$PWD"; fi
+  (($# <= 1)) || die "usage: keel template [name]"
+  if [[ -n "${1:-}" ]]; then template_for "$1"; else template_names; fi
   ;;
 e2e) e2e "$@" ;;
 stack)

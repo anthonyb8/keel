@@ -4,6 +4,8 @@ keel learns how to work in a repository from a config file in `~/.keel/you/repos
 Skills and scripts read the facts they need, such as the base branch, the checks or the stack, in one call to `keel config`.
 The file holds facts and commands only; anything that takes judgment stays in the prose rules beside it.
 
+keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), provisioning (`keel provision`), the fast check (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), and the rules a session gets.
+
 ## Where it lives and how it matches
 
 Each file is `~/.keel/you/repos/<name>.toml`, one per group of repositories, usually one GitHub owner.
@@ -14,6 +16,7 @@ A repository with no origin, or one no file matches, gets keel's defaults.
 
 Every file is parsed and checked on every lookup, not only by `keel config check`.
 An unknown key, a wrong type or a TOML error makes every lookup fail, naming the file, so a typo such as `[branchs]` can never silently drop a protected branch.
+Every command that reads the config fails with it: git-guard refuses what it would check, and `keel ship` and `th` stop, rather than read the error as an unset value.
 
 `keel init` copies `templates/you/repos/` into `~/.keel/you` when it has no `repos/` yet.
 The copy holds `example.toml`, which documents every key and matches nothing, since its `match` is empty.
@@ -42,7 +45,7 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `checks.gate` | command | the full gate, run once the change is visible |
 | `checks.select` | command | prints what a diff against `{base}` reaches |
 | `provision.run` | command | prepares a freshly leased tree |
-| `stack.run` | command | starts the tree's stack in the foreground |
+| `stack.run` | command | starts the tree's stack in the foreground; `keel stack up`'s arguments are added to it |
 | `stack.url` | command | prints the URL the stack serves |
 | `stack.ports` | command | prints the stack's ports, one `name port` per line |
 | `stack.release` | command | frees what the stack keeps after it stops |
@@ -71,7 +74,14 @@ A repository no file matches, and every key a matched file leaves out, gets keel
   A clone with no `origin/HEAD` cannot say which branch is the default, so `main` and `master` both count.
 - `checks.fast` is `npm test` when `package.json` has a `test` script.
 - `provision.run` is `npm ci` when the tree has a `package-lock.json`, skipped while the lockfile and Node are unchanged since the last install.
-- No stack, no rules and no Linear team.
+- No stack, no rules and no Linear team: `keel stack up` and `keel linear` fail saying what to add.
+
+## Rules
+
+A session in a repository whose config names `rules` gets that file, from `~/.keel/you/repos`, at its start and in every subagent, headed with the config file that names it.
+They hold alongside keel's rules and win where the two disagree.
+After them comes a short block of facts from the config, printing only what is set: the base, the protected branches, `checks.fast`, `stack.sign_in`, `e2e.run` and the `[repo]` paths.
+With a broken config the session still starts, told why it has no rules.
 
 ## keel config
 

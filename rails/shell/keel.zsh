@@ -4,15 +4,20 @@
 export PATH="$HOME/.local/bin:$PATH"
 
 # th <branch> [base]   lease a pool worktree on a new branch and cd into it.
-# The base defaults to the one the repository's pack names, else treehouse's
-# own default for the repository. treehouse refuses a base it cannot resolve
-# before it leases anything, so a typo never holds a slot.
+# The base defaults to `keel base`, the repository's repo config's base, else
+# its default branch, else treehouse's own default. When keel cannot tell, as
+# with a broken repo config, th stops with keel's message rather than lease
+# off the wrong base. treehouse refuses a base it cannot resolve before it
+# leases anything, so a typo never holds a slot.
 th() {
   if [[ -z "$1" ]]; then
     print -u2 "usage: th <branch> [base]"
     return 2
   fi
-  local base="${2:-$(keel base)}" wt
+  local base="$2" wt
+  if [[ -z "$base" ]]; then
+    base=$(keel base) || return
+  fi
   local args=(get --lease --lease-holder "${TREEHOUSE_LEASE_HOLDER:-$USER}" --branch "$1")
   [[ -n "$base" ]] && args+=(--base "$base")
   wt=$(treehouse "${args[@]}") || return

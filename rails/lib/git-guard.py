@@ -1,8 +1,9 @@
 """PreToolUse guard for Bash, behind `keel hook git-guard`.
 
 Refuses a merge, rebase, cherry-pick or revert that would move a protected
-branch, the list `keel protected` prints for the repository it runs in. In a
-tree with an active contracted run it also holds commits, pushes and PRs to
+branch, the list `keel protected` prints for the repository it runs in, and
+any of them when keel cannot print that list, as with a broken repo config. In
+a tree with an active contracted run it also holds commits, pushes and PRs to
 the contract's grants, and a push or PR to a passing verifier.
 Permission rules match command text and cannot see which branch is checked
 out, so the check has to run here. Anything it cannot place, such as a git
@@ -140,8 +141,14 @@ def target_branch(directory, verb, args):
     return head.stdout.strip() or None
 
 
+class Unprotectable(Exception):
+    """`keel protected` failed, as with a broken repo config: with no list, no branch is safe to move."""
+
+
 def protected(keel, directory):
-    out = subprocess.run([keel, "protected", directory], capture_output=True, text=True, check=True)
+    out = subprocess.run([keel, "protected", directory], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Unprotectable(out.stderr.strip().removeprefix("keel: ") or f"`keel protected` exited {out.returncode}")
     return set(out.stdout.split())
 
 
@@ -237,11 +244,6 @@ def current_branch(directory):
     return out.stdout.strip()
 
 
-def default_branch(directory):
-    out = subprocess.run(["git", "-C", directory, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
-    return out.stdout.strip().removeprefix("origin/") or "main"
-
-
 def missing_verdicts(run, directory):
     """Why a push or PR from this tree lacks its verifier's pass, or None."""
     tree = head_tree(directory)
@@ -335,7 +337,13 @@ def check_gh(keel, run, directory, words, text):
     if flag_value(args, "--head", "-H") or flag_value(args, "--repo", "-R") or any(w in GH_VALUED for w in words[2:3]):
         return run_refusal(keel, run, text, "a run's PR is from its own branch, in its own repository: drop --head and --repo")
     base = flag_value(args, "--base", "-B")
-    want = subprocess.run([keel, "base", directory], capture_output=True, text=True).stdout.strip() or default_branch(directory)
+    out = subprocess.run([keel, "base", directory], capture_output=True, text=True)
+    if out.returncode != 0:
+        why = out.stderr.strip().removeprefix("keel: ") or f"`keel base` exited {out.returncode}"
+        return run_refusal(keel, run, text, f"keel cannot tell the base here: {why}")
+    # `keel base` is the default branch wherever origin names one, so it
+    # prints nothing only in a clone with no origin/HEAD.
+    want = out.stdout.strip() or "main"
     if not base or base[1] != want:
         return run_refusal(keel, run, text, f"a run's PR goes into the base: pass --base {want}")
     missing = missing_verdicts(run, directory)
@@ -457,16 +465,20 @@ def main():
     except Unplaceable as e:
         deny(f"git-guard cannot tell which branch `{e}` would move. Run it as a plain `git` command, from the tree or with `git -C <dir>`, not inside a wrapper, substitution or a cd it cannot follow.")
         return
-    for directory, verb, args in calls:
-        try:
-            branch = target_branch(directory, verb, args)
-        except Unplaceable as e:
-            deny(f"git-guard refuses `{e}`: it can move branches other than the one being rebased, protected ones included.")
-            return
-        if branch and branch in protected(keel, directory):
-            deny(f"`git {verb}` would move {branch}, a protected branch. Merge, rebase, cherry-pick and revert only on a feature branch.")
-            return
-    refusal = check_run(keel, cwd, list(simple_commands(command, cwd)), lambda d: protected(keel, d))
+    try:
+        for directory, verb, args in calls:
+            try:
+                branch = target_branch(directory, verb, args)
+            except Unplaceable as e:
+                deny(f"git-guard refuses `{e}`: it can move branches other than the one being rebased, protected ones included.")
+                return
+            if branch and branch in protected(keel, directory):
+                deny(f"`git {verb}` would move {branch}, a protected branch. Merge, rebase, cherry-pick and revert only on a feature branch.")
+                return
+        refusal = check_run(keel, cwd, list(simple_commands(command, cwd)), lambda d: protected(keel, d))
+    except Unprotectable as e:
+        deny(f"git-guard cannot tell which branches are protected here, so it refuses this command: {e}")
+        return
     if refusal:
         deny(refusal)
 

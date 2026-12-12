@@ -2,7 +2,7 @@
 
 These hold in every repository.
 Your own rules, imported at the end of this file from `~/.keel/you/CLAUDE.md`, add to them.
-A pack's rules, injected at session start, add to both and win where they disagree.
+A repository's rules, named by its repo config in `~/.keel/you/repos` and injected at session start, add to both and win where they disagree.
 
 ## Issues
 
@@ -26,7 +26,7 @@ Finishing, passing checks, an earlier approval, or a skill or doc saying to comm
 If unsure, I did not ask: leave the change in the tree and tell me which files changed and the command to commit them.
 A run contract I approved is my ask for exactly what its grants cover, and for nothing else; git-guard holds a run to them. Outside a run, the rule above stands as it is.
 
-- The base is the pack's, else the default branch. The base, the default branch and any release branch the pack names are protected.
+- The base is the repo config's, else the default branch: `keel base` prints it. The base, the default branch and any branch the repo config lists are protected: `keel protected` prints them.
 - Commit only on a feature branch. `git add` exactly the files touched, never `-A` or `.`. A headline and a two-to-three sentence body as VOICE.md describes, with no co-author line. Never amend or squash a commit, or rewrite one other than by the rebase below.
 - Merge, rebase, cherry-pick and revert on a feature branch only, never on a protected one; the `git-guard` hook refuses them there. Rebase only commits not yet pushed, since rewriting pushed ones needs a force-push.
 - Before a push, run `/keel-verify`: a fresh verifier that runs the change. Push only once `keel verdict` passes, unless I skip it for that push or the push changes only descriptive docs; say so either way.
@@ -51,7 +51,7 @@ Read-only git is encouraged.
 ## Memory
 
 Memory holds short-lived state only, and each note says when it stops being true.
-A lesson that should hold next time is a proposed edit to `~/.keel/you/CLAUDE.md`, `OPINIONS.md`, keel's `rules/keel.md`, or the pack's `rules.md`, never a memory.
+A lesson that should hold next time is a proposed edit to `~/.keel/you/CLAUDE.md`, `OPINIONS.md`, keel's `rules/keel.md`, or the repository's rules file in `~/.keel/you/repos`, never a memory.
 Delete a note once it expires or is promoted.
 
 ## Opinions and voice
