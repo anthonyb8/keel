@@ -1023,7 +1023,9 @@ switch_to() {
   # the switch, would leave that link dangling, and its install.sh would put
   # back the exclusion of ~/.claude/CLAUDE.md, by then keel's own rules.
   for f in "$HOME"/.local/bin/* "$HOME/.config/treehouse/config.toml"; do
-    [[ -L "$f" ]] && to=$(readlink "$f") && [[ "$to" == "$HOME/.keel/current/"* ]] || continue
+    [[ -L "$f" ]] || continue
+    to=$(readlink "$f") || continue
+    [[ "$to" == "$HOME/.keel/current/"* ]] || continue
     [[ -e "$dir/${to#"$HOME/.keel/current/"}" ]] ||
       die "$dir has no ${to#"$HOME/.keel/current/"}, which $f links to through ~/.keel/current; undo the install.sh --global step that linked it first (docs/switch.md)"
   done
