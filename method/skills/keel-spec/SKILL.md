@@ -11,7 +11,8 @@ Nothing is created until the user says yes to the draft.
 
 ## 1. Find the team and the base
 
-- Team: `keel linear team`, from the repository's pack or `~/.config/keel/linear`, such as `END`. When it fails, show its message: the fix is a line in `~/.config/keel/linear`, which is the user's to add.
+- Team: `keel linear team`, from the repo config's `linear.team`, such as `END`. When it fails, show its message: the fix it names is the user's to add.
+- Facts: `keel config --json`, read once, for `repo.roles` and the `repo` paths that say where each layer lives.
 - Base: `keel base`, else the repository's default branch, `git symbolic-ref --short refs/remotes/origin/HEAD` without its `origin/`.
 
 ## 2. Kind and size it
@@ -26,13 +27,15 @@ Say which, and why, in one line.
 
 `keel template bug`, `keel template feature` or `keel template project`.
 Keep every heading. An empty one says why it is empty, such as "None yet" or "N/A - one role".
+Fill Roles from `repo.roles`; with it empty, take the roles from the repository's `CLAUDE.md` or README, or write "N/A - one role" when the product has only one.
 A bug issue keeps to what is observed: its Hypotheses are marked open or ruled out, never written up as the fix.
 
 ## 4. Research before asking
 
 - Find what the ask touches in the code and check each pointer against the base, as `path:line`.
   Fan out read-only `Explore` agents for a broad build.
-- Judge UI against backend work from the code, never from labels; the pack's rules say where to look when it matters.
+- Judge UI against backend work from the code, never from labels; the `repo` paths, such as `repo.schema` or `repo.services`, say where the layers live.
+  With none set, take them from the repository's `CLAUDE.md` or README, and say where you looked.
 - Before writing up UI, check whether the named surface already has a component doing the job.
 - Search the team's open Linear issues for the same work with `keel linear search <words>`, and link or stop on a duplicate.
 - Ask the user only what the code cannot answer, usually the Outcome, what is Out, and the open decisions.

@@ -7,7 +7,8 @@ argument-hint: "[diff | path | area]"
 # Audit the tests
 
 Aim for confidence, not a deletion count.
-Read the repository's testing policy first, wherever its `CLAUDE.md` points, and any project skill it names for tests: where they and this skill disagree, they win.
+Read the repository's testing policy first, at `repo.testing` in `keel config --json`, and the project skills `repo.skills.tests` lists: where they and this skill disagree, they win.
+Where either is empty, take the policy and any test skill from wherever the repository's `CLAUDE.md` points, and say where you looked.
 
 ## 0. Audit with fresh eyes
 

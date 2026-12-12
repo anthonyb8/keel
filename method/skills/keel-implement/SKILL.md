@@ -1,6 +1,6 @@
 ---
 name: keel-implement
-description: Build an audited issue end to end, layer by layer, following the repository's CLAUDE.md and the pack's rules, verifying as it goes and leaving the change uncommitted. Run only when the user invokes /keel-implement or /keel-pickup runs it.
+description: Build an audited issue end to end, layer by layer, following the repository's CLAUDE.md and its rules from the repo config, verifying as it goes and leaving the change uncommitted. Run only when the user invokes /keel-implement or /keel-pickup runs it.
 disable-model-invocation: true
 argument-hint: "[ABC-123]"
 ---
@@ -10,7 +10,7 @@ argument-hint: "[ABC-123]"
 This turns the audited issue into code.
 It writes files but never commits, pushes or changes branches: `/keel-ship` does that when asked.
 
-The repository's `CLAUDE.md` is the rulebook, and the pack's rules add to it.
+The repository's `CLAUDE.md` is the rulebook, and the rules file its repo config names, already in the session, adds to it.
 Where this skill disagrees with them, they win.
 Where existing code disagrees with them, the code is drift: bring what you touch up to standard, and leave the rest of the file alone.
 
@@ -40,7 +40,10 @@ When it hands back a question, put it to the user, then spawn a fresh build agen
 
 Before writing code, not after:
 
-- The repository's `CLAUDE.md`, and every standard it says to load for the layers this change touches, such as a project skill for code style, UI design or accessibility.
+- `keel config --json`, read once, for the facts below: `repo.skills.implement`, `checks.fast` and the `repo` paths that say where each layer lives.
+- The project skills `repo.skills.implement` lists, such as one for code style, UI design or accessibility.
+  With none listed, load those the repository's `CLAUDE.md` names for the layers this change touches, and say that is where you looked.
+- The repository's `CLAUDE.md`, and every other standard it says to load for those layers.
 - The existing feature the audit named as the pattern to copy: match its layout, naming and idiom.
 - The Writing code section of `~/.keel/claude/OPINIONS.md`: climb its rungs before writing each piece, and reuse what the repository already has.
 
@@ -59,7 +62,8 @@ Follow the repository's rules for each layer as its `CLAUDE.md` states them, inc
 - UI gets its loading, empty and error states, works for every role the audit listed, and meets the repository's accessibility bar.
 - Comments say why, in the present tense. Code nothing calls is deleted, not kept.
 
-Run the repository's fast check (typecheck, lint, the touched unit tests) after each meaningful change rather than only at the end: a failure is easier to trace while it is small.
+Run the fast check, `checks.fast`, after each meaningful change rather than only at the end: a failure is easier to trace while it is small.
+With `checks.fast` empty, run the typecheck, lint and touched unit tests the repository's `CLAUDE.md` or `package.json` names, and say which you chose.
 
 ## 5. Docs in the same change
 
@@ -69,7 +73,7 @@ A "planned, not built" statement this change makes true gets flipped.
 ## 6. Finish
 
 - Every check the repository's `CLAUDE.md` requires before finishing passes, at zero.
-- If the change is visible, bring the app up with `keel stack up` and look at it as each role the audit named. Visual perfection is the bar.
+- If the change is visible, bring the app up with `keel stack up` and look at it as each role the audit named, signing in as the `stack.sign_in` line it prints says. Visual perfection is the bar.
 
 Report on the change itself, not the thinking behind it:
 

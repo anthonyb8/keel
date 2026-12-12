@@ -59,7 +59,7 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `after.push` | command | runs after `keel ship` pushes to a branch with an open pull request, with `{pr}` |
 | `after.pr` | command | runs after `keel ship pr` opens a pull request, with `{pr}` |
 | `repo.roles` | list of strings | the roles a change can be seen as |
-| `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them |
+| `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them: `implement` (/keel-implement, /keel-audit-code, /keel-mockup) and `tests` (/keel-write-tests, /keel-audit-tests) |
 | `repo.<name>` | path | any other key names a path in the repository, such as `testing` or `schema` |
 
 `templates/you/repos/example.toml` sets every key, with a comment on each.

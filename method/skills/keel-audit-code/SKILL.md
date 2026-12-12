@@ -8,7 +8,8 @@ argument-hint: "[diff | path | repo]"
 
 Aim for code that is small because it is necessary, not a deletion count.
 The standard is the Writing code section of `~/.keel/claude/OPINIONS.md`: read it first.
-Read the repository's `CLAUDE.md` too, and any project skill it names for code style: where they and this skill disagree, they win.
+Read the repository's `CLAUDE.md` too, and the project skills `repo.skills.implement` lists in `keel config --json`, such as one for code style: where they and this skill disagree, they win.
+With none listed, take any code-style skill the repository's `CLAUDE.md` names, and say where you looked.
 
 ## 0. Audit with fresh eyes
 

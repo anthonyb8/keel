@@ -365,7 +365,7 @@ select = "node select.mjs {branch} ${HOME} {base}"
 [e2e]
 dir = "e2e"
 [repo]
-skills = { build = ["style"] }
+skills = { implement = ["style"] }
 TOML
 echo '{"scripts":{"test":"vitest"}}' >"$ACME/package.json"
 eq "check names every missing path, script, skill and unknown placeholder" "$(printf '%s\n' \
@@ -373,7 +373,7 @@ eq "check names every missing path, script, skill and unknown placeholder" "$(pr
   "$T/bad.toml: checks.fast: runs npm script lint, which package.json does not have" \
   "$T/bad.toml: checks.select: unknown placeholder {branch}; a command can use {base}, {pr} and {spec}" \
   "$T/bad.toml: e2e.dir: e2e does not exist in $ACME" \
-  "$T/bad.toml: repo.skills.build: no skill style in $ACME/.claude/skills")" "$(configcheck "$T/bad.toml")"
+  "$T/bad.toml: repo.skills.implement: no skill style in $ACME/.claude/skills")" "$(configcheck "$T/bad.toml")"
 eq "check in a repo no file matches says the defaults apply" "no config in $REPOS matches this repository; keel's defaults apply" "$(cd "$OTHER" && $K config check)"
 # The example sets every key, so it passing in a tree that has what it names
 # shows each key and type it documents is one keel accepts.

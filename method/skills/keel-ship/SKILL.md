@@ -22,13 +22,15 @@ The next change needs its own ask.
 
 Read `~/.keel/claude/VOICE.md` before writing the commit message or the PR body.
 
-`keel ship` does the fixed steps: it refuses a protected branch, commits exactly the files named, gates a push on `keel verdict` passing for HEAD, pushes to the branch's own name, and opens the PR into the base, each git and gh command checked by git-guard first.
+`keel ship` does the fixed steps: it refuses a protected branch, commits exactly the files named, gates a push on `keel verdict` passing for HEAD, pushes to the branch's own name, opens the PR into the base, and runs the repo config's `after.push` or `after.pr`, such as asking a review bot to look again, each git and gh command checked by git-guard first.
+Never run an after-command yourself, such as commenting on the PR: `keel ship` has run it, or says under `after` why not.
 It exits 0 with what it did, 2 with a reason and the facts when it hands the step back, or 1 when something broke.
 Your part is the message, the body, the checks and `/keel-verify`.
 
 ## 1. Check
 
-Run the checks the repository's own `CLAUDE.md` requires before finishing, unless they already passed on the current state of the tree.
+Run `checks.fast` from `keel config --json` and the checks the repository's own `CLAUDE.md` requires before finishing, unless they already passed on the current state of the tree.
+With `checks.fast` empty, the `CLAUDE.md`'s checks are the whole list.
 Stop on a failure and report it.
 
 ## 2. Commit
@@ -55,5 +57,5 @@ Never merge, approve or retarget a PR, and leave labels and reviewers alone.
 
 ## 5. Report
 
-The commit SHA, the verdict or the skip as `keel ship` printed it, and the PR URL.
+The commit SHA, the verdict or the skip as `keel ship` printed it, the PR URL, and each after-command under `after` with its exit, or why it was refused or skipped.
 Leave the issue tracker's state alone: moving an issue past In Progress is the user's call.

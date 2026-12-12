@@ -7,7 +7,8 @@ argument-hint: "[ABC-123 | path]"
 # Write the tests
 
 A test earns its place by catching a regression a user would feel, not by raising coverage.
-Read the repository's testing policy first, wherever its `CLAUDE.md` points (such as `docs/contributing/testing.md`), and any project skill it names for tests: where they and this skill disagree, they win.
+Read the repository's testing policy first, at `repo.testing` in `keel config --json`, and the project skills `repo.skills.tests` lists: where they and this skill disagree, they win.
+Where either is empty, take the policy and any test skill from wherever the repository's `CLAUDE.md` points, and say where you looked.
 
 ## 1. List what needs proving
 
@@ -41,7 +42,7 @@ A test that has never failed proves the mock, not the code.
 
 ## 5. Run them
 
-Run the smallest owner and sibling suites, then the repository's coverage for every package whose tests changed, and its required checks.
+Run the smallest owner and sibling suites, then the repository's coverage for every package whose tests changed, and its required checks, `checks.fast` among them.
 Never edit source or tests while a test watcher is running in the checkout.
 A suite that needs the local stack runs once `keel stack up` has it up; if it cannot, say so.
 

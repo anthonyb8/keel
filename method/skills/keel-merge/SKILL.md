@@ -12,7 +12,7 @@ Whatever it cannot settle comes back to you, and from you to the user as a quest
 
 ## 1. Read the ask
 
-- **The method:** `squash` or `commit`, a merge commit. An ask without one, such as "/keel-merge" or "merge #123", is a question: squash or merge commit? No method is ever inferred from the branch, the pack or history.
+- **The method:** `squash` or `commit`, a merge commit. An ask without one, such as "/keel-merge" or "merge #123", is a question: squash or merge commit? No method is ever inferred from the branch, the repository's rules or history.
 - **The PR:** the number the ask names, else the open PR for the current branch. Two PRs are two asks.
 - When the ask assumes something about the PR, such as calling it a hotfix or naming its target, read it first with `gh pr view <n> --json title,baseRefName,headRefName` and ask if it differs.
 
@@ -37,6 +37,7 @@ What each reason needs:
 - **A check pending**: wait, with `gh pr checks <n> --watch --fail-fast` then `keel merge` again, or stop.
 - **A check did not pass**, **conflicts**, **changes requested**, **blocked**, **not open** or **a draft**: report it, with the check's link from `checks`, and stop. Fixing or overriding it is never this skill's.
 - **Behind**: updating the branch is a change to it, so ask; never run `gh pr update-branch` on your own.
+- **The base takes the other method**: the repo config's `branches.merge` names it, and the reason says which; say so, and offer that method.
 - **GitHub does not allow the method**, by its settings, a ruleset or required linear history: say which, and offer the other method if it is allowed.
 - **Paired**: the head branch has a PR into another branch, listed in `paired`; say which, and ask which lands first.
 - **The head moved**: a new push; run `keel merge` again from the top.
@@ -48,6 +49,6 @@ When it settles the question, run `keel merge` again with the method the user ch
 
 The PR URL, where it landed (`pr.target`), the method, and the merge commit, or that it is queued.
 Name anything the merge did besides land the commits, such as GitHub deleting the branch because `github.settings.deleteBranchOnMerge` is on, or the PR closing a Linear issue.
-Then whatever the pack's rules say follows a merge, such as moving the other issues the PR shipped in the tracker.
+Then whatever the repository's rules say follows a merge, such as moving the other issues the PR shipped in the tracker.
 When a PR is paired with another, name the one still waiting.
 It needs its own ask: never merge it on the strength of this one.

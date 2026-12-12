@@ -84,7 +84,7 @@ pr = "gh pr comment {pr} --body '@coderabbitai review'"
 # The roles a change can be seen as.
 roles = ["admin", "member"]
 # Skills in the repository's .claude/skills, by the phase that loads them.
-skills = { build = ["code-style"], test = ["testing"] }
+skills = { implement = ["code-style"], tests = ["testing"] }
 # Every other key names a path in the repository, such as its testing guide.
 testing = "docs/testing.md"
 schema = "supabase/schema.sql"

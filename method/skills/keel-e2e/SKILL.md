@@ -13,8 +13,11 @@ The verifier still drives the change live before a push; this is the part that s
 
 ## 1. Learn how this repository runs browser tests
 
-From its `CLAUDE.md`, its testing policy, and the pack's rules: the test directory and runner config, how a run reaches the app (such as `npm run e2e:isolated`, `keel e2e`), how a test signs in as a seeded role, the naming convention the gate uses to pick tests for a diff, and any journey docs.
-A repository with no browser tests gets none written here: say so, and suggest what setting them up would take.
+Read `keel config --json` once.
+It holds what this skill needs: `e2e.dir`, where the tests live; `e2e.name`, how a spec file is named, which is how the gate picks tests for a diff; `e2e.login`, the file that signs a test in as a seeded role; and `e2e.run`, the runner `keel e2e` calls, or keel's Playwright container when it is empty.
+`repo.testing` names the testing policy, and `repo.roles` the roles a journey can sign in as.
+Where a field is empty, find it in the repository's `CLAUDE.md`, its testing policy or README, and say in the report where you looked.
+A repository with no browser tests, with no `e2e.dir` and none found, gets none written here: say so, and suggest what setting them up would take.
 
 ## 2. Pick the journeys
 
@@ -24,16 +27,17 @@ A UI-free change, such as a pure backend or tooling change, has no journey: say 
 
 ## 3. Write each one
 
-- Named by the repository's convention, so the verifier and CI select it when the surface changes.
+- In `e2e.dir`, named as `e2e.name` says, so the verifier and CI select it when the surface changes.
 - A header comment states the invariant the user relies on and the issue ID.
-- Sign in through the repository's seeded-login helper, never by hand-rolled requests.
+- Sign in through the seeded-login helper at `e2e.login`, never by hand-rolled requests.
 - Find elements the way a user does: by role, label and visible text; a test id only where nothing visible identifies the element.
 - Assert on what the user sees, never on implementation, and stub vendors only where the repository's convention does.
 - Save a screenshot at each meaningful step.
 
 ## 4. Run it
 
-Bring the tree's stack up with `keel stack up`, or the reset form the pack's rules name after a schema change, and run the test through the repository's runner.
+Bring the tree's stack up with `keel stack up`, which adds the config's `stack.reset` itself when the database needs rebuilding.
+Run the test with `keel e2e <spec>`, which runs `e2e.run` with the spec filled in.
 - It passes on the change.
 - It fails without it: revert the change (or check out the base in a scratch run) and see the expected assertion fail. A journey that passes on the base proves nothing.
 - A failure on the first run that passes on the second is flaky: fix the wait or the selector before calling it done.

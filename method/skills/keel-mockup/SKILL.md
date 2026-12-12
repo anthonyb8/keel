@@ -20,10 +20,13 @@ It writes no code in the repository and changes no git state.
 
 Before drawing anything:
 
-- The repository's `CLAUDE.md`, and every standard it names for UI design or accessibility.
+- `keel config --json`, read once, for the project skills `repo.skills.implement` lists and whether `stack.run` is set.
+- The project skills it lists for UI design or accessibility, and every standard the repository's `CLAUDE.md` names for them.
+  With no skills listed, take them from the `CLAUDE.md`, and say that is where you looked.
 - Its design tokens: colours, type, spacing, radii, shadows, wherever the repository keeps them, such as a theme file, CSS variables or a Tailwind config.
 - The components the change will use, read for their shape, states and spacing.
-- The existing screen the audit named as the pattern to copy. When the stack is up (`keel stack up`), screenshot it as each role the audit listed: that is the before.
+- The existing screen the audit named as the pattern to copy. When the stack is up (`keel stack up`, which prints its URL and how to sign in), screenshot it through `keel e2e` as each role the audit listed: that is the before.
+  With no `stack.run` in the config there is no stack to screenshot: say so, and take the before from the components.
 
 ## 3. Build it
 
