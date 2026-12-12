@@ -15,7 +15,7 @@ Spawn a `keel-verifier` (a new one each time, never one resumed) with:
 - the playbook's acceptance or the issue's acceptance checks;
 - the approved mockup's link, when the issue has one.
 
-The verifier gathers the rest itself with `keel verify-brief`: the base, commits, diff stat, done check and the pack's checks, so their output reaches it untouched by this session.
+The verifier gathers the rest itself with `keel verify-brief`: the base, commits, diff stat, done check and the repo config's checks, so their output reaches it untouched by this session.
 Give it no account of why the change is right.
 
 ## 2. Act on the verdict

@@ -1365,8 +1365,8 @@ out=$(vb)
 eq "it prints the base, the commits on top of it and their diff stat" \
   "$(printf 'base: develop\ncommits (origin/develop..HEAD):\n  add the brief file\n  brief.txt')" \
   "$(grep -E '^base:|^commits|add the brief file$|brief\.txt' <<<"$out" | sed -E 's/^  [0-9a-f]{7,} /  /; s/^ +(brief\.txt).*/  \1/')"
-eq "and the config's checks.fast, its command, exit and output" "$(printf 'check: echo ran >>%s; echo all good; exit 3\n  exit 3, ran now\n  all good' "$T/brief-runs")" \
-  "$(sed -n '/^check: /,$p' <<<"$out")"
+eq "and the config's checks.fast, its command, exit and output" "$(printf 'checks.fast: echo ran >>%s; echo all good; exit 3\n  exit 3, ran now\n  all good' "$T/brief-runs")" \
+  "$(sed -n '/^checks.fast: /,/^checks.select: /p' <<<"$out" | sed '$d')"
 eq "with no run, it says there is no done check" "done check: none" "$(grep '^done check' <<<"$out")"
 eq "and logs its call" '["verify-brief",0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .exit]')"
 out=$(vb)
@@ -1383,8 +1383,65 @@ echo more >>"$RB/brief.txt" && git -C "$RB" commit -q -am "change the brief file
 out=$(vb)
 eq "a new commit is new code, so the check runs again" "0 3" \
   "$(grep -c 'cached from' <<<"$out") $(wc -l <"$T/brief-runs")"
+# checks.select echoes what it was given, and checks.gate would log a run.
+acme_config "checks.fast = \"echo ran >>$T/brief-runs; echo all good; exit 3\"" \
+  "checks.select = \"echo ran >>$T/select-runs; echo picked {base} \$KEEL_BASE \$KEEL_MERGE_BASE\"" \
+  "checks.gate = \"echo ran >>$T/gate-runs; npm run gate -- {base}\""
+out=$(vb)
+mb=$(git -C "$RB" merge-base HEAD origin/develop)
+eq "it names the merge base the checks get" "merge base: ${mb:0:12}, of HEAD and origin/develop" "$(grep '^merge base' <<<"$out")"
+eq "checks.select runs with {base} filled in and KEEL_BASE and KEEL_MERGE_BASE set" \
+  "$(printf 'checks.select: echo ran >>%s; echo picked develop $KEEL_BASE $KEEL_MERGE_BASE\n  exit 0, ran now\n  picked develop develop %s' "$T/select-runs" "$mb")" \
+  "$(sed -n '/^checks.select: /,/^checks.gate: /p' <<<"$out" | sed '$d')"
+eq "checks.gate is named with {base} filled in, and not run" \
+  "$(printf 'checks.gate: echo ran >>%s; npm run gate -- develop\n  not run here, since it starts a stack: the verifier runs it once the change is visible|no run' "$T/gate-runs")" \
+  "$(sed -n '/^checks.gate: /,/^checks run/p' <<<"$out" | sed '$d')|$([[ -e "$T/gate-runs" ]] && echo ran || echo no run)"
+eq "it ends with which checks ran, their exits and which were cached" \
+  "$(printf 'checks run:\n  checks.fast: exit 3, cached\n  checks.select: exit 0, ran now')" "$(sed -n '/^checks run:/,$p' <<<"$out")"
+out=$(vb)
+eq "a second call on the same code reruns neither checks.fast nor checks.select" "3 1|0|2" \
+  "$(wc -l <"$T/brief-runs") $(wc -l <"$T/select-runs")|$(grep -c 'ran now' <<<"$out")|$(grep -c ', cached$' <<<"$out")"
+# The same code and command against another base: develop2 starts at develop,
+# so only KEEL_BASE differs, then moves to HEAD~1, so only KEEL_MERGE_BASE does.
+# checks.select reads them from the environment, so its command never changes.
+rebase_brief() { # rebase_brief <base>: the config with branches.base swapped
+  acme_config "checks.select = \"echo ran >>$T/rebase-runs; echo picked \$KEEL_BASE \$KEEL_MERGE_BASE\""
+  sed -i "s/^branches.base = .*/branches.base = \"$1\"/" "$REPOS/acme.toml"
+}
+rebase_brief develop
+vb >/dev/null
+git -C "$T/remotes/acme/app" branch develop2 develop && git -C "$RB" fetch -q origin
+rebase_brief develop2
+out=$(vb)
+eq "the same code against another base reruns checks.select, given the new base" "2|  picked develop2 $mb" \
+  "$(wc -l <"$T/rebase-runs")|$(grep '^  picked' <<<"$out")"
+# develop2 moves to a commit on HEAD~1 that HEAD lacks, so the merge base is
+# HEAD~1 and not develop2's tip, and the runs are counted afresh.
+git -C "$RB" push -q origin "$(git -C "$RB" commit-tree -p HEAD~1 -m "only on develop2" 'HEAD~1^{tree}')":refs/heads/develop2
+: >"$T/rebase-runs"
+out=$(vb)
+eq "and the same base with a new merge base reruns it too, given the new merge base" "1|  picked develop2 $(git -C "$RB" rev-parse HEAD~1)" \
+  "$(wc -l <"$T/rebase-runs")|$(grep '^  picked' <<<"$out")"
+# A branch name may hold shell syntax, and git allows this one: unquoted, the
+# filled-in {base} would end the echo and run a second command.
+git -C "$T/remotes/acme/app" branch 'x;echo${IFS}injected' develop && git -C "$RB" fetch -q origin
+acme_config 'checks.select = "echo picked {base}"'
+sed -i 's/^branches.base = .*/branches.base = "x;echo${IFS}injected"/' "$REPOS/acme.toml"
+eq "a base with shell syntax in its name reaches checks.select as one literal word" \
+  "$(printf '  exit 0, ran now\n  picked x;echo${IFS}injected')" \
+  "$(vb | sed -n '/^checks.select: /,/^checks.gate: /p' | sed '1d;$d')"
+git -C "$T/remotes/acme/app" branch -q -D develop2 'x;echo${IFS}injected' && git -C "$RB" fetch -q --prune origin
+acme_config 'checks.select = "echo started; sleep 30"'
+vbt() { (cd "$RB" && KEEL_BRIEF_TIMEOUT=1 "$K" verify-brief); }
+out=$(vbt)
+eq "a check that runs past its time reports exit 124 and that the verifier runs it itself" \
+  "$(printf 'checks.select: echo started; sleep 30\n  exit 124, timed out after 1s, so the verifier runs it itself\n  started\n  checks.select: exit 124, timed out')" \
+  "$(sed -n '/^checks.select: /,/^checks.gate: /p' <<<"$out" | sed '$d')"$'\n'"$(grep '^  checks.select' <<<"$out")"
+eq "and it is not cached, so the next brief tries it again" "0" "$(vbt | grep -c cached)"
 acme_config
-eq "with no checks.fast it says so" "checks: none; the repo config sets no checks.fast" "$(vb | grep '^checks')"
+eq "with no checks it says so" \
+  "$(printf 'checks.fast: none; the repo config sets none\nchecks.select: none; the repo config sets none\nchecks.gate: none; the repo config sets none\nchecks run: none')" \
+  "$(vb | grep '^checks')"
 echo 'match = [' >"$REPOS/broken.toml"
 res=$(vb 2>&1; echo "exit $?")
 eq "with a broken config it fails before printing a brief" "exit 1|keel: $REPOS/broken.toml: not valid TOML" "$(tail -1 <<<"$res")|$(head -1 <<<"$res" | cut -d: -f1-3)"
@@ -1396,8 +1453,8 @@ eq "in a contracted run it runs the done check" "$(printf 'done check: echo not 
 refute "it takes no arguments" bash -c "cd '$RB' && '$K' verify-brief extra"
 git -C "$RB" switch -q --orphan lone && echo lone >"$RB/lone.txt" && git -C "$RB" add lone.txt && git -C "$RB" commit -q -m lone
 res=$(cd "$RB" && "$K" verify-brief 2>&1; echo "exit $?")
-eq "a branch sharing no history with the base still gets the whole brief" "exit 0|1|1" \
-  "$(tail -1 <<<"$res")|$(grep -c 'no history shared with origin/develop' <<<"$res")|$(grep -c '^done check: none' <<<"$res")"
+eq "a branch sharing no history with the base still gets the whole brief, saying there is no merge base" "exit 0|1|1|1" \
+  "$(tail -1 <<<"$res")|$(grep -c 'no history shared with origin/develop' <<<"$res")|$(grep -c '^done check: none' <<<"$res")|$(grep -c '^merge base: none' <<<"$res")"
 git -C "$RB" switch -q feature/brief
 
 section "merge"

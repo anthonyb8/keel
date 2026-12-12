@@ -4,7 +4,7 @@ keel learns how to work in a repository from a config file in `~/.keel/you/repos
 Skills and scripts read the facts they need, such as the base branch, the checks or the stack, in one call to `keel config`.
 The file holds facts and commands only; anything that takes judgment stays in the prose rules beside it.
 
-keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), provisioning (`keel provision`), the fast check (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), and the rules a session gets.
+keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), provisioning (`keel provision`), the checks (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), and the rules a session gets.
 
 ## Where it lives and how it matches
 
@@ -82,6 +82,25 @@ A session in a repository whose config names `rules` gets that file, from `~/.ke
 They hold alongside keel's rules and win where the two disagree.
 After them comes a short block of facts from the config, printing only what is set: the base, the protected branches, `checks.fast`, `stack.sign_in`, `e2e.run` and the `[repo]` paths.
 With a broken config the session still starts, told why it has no rules.
+
+## keel verify-brief
+
+`keel verify-brief` hands a verifier the repository's own checks, run before its first turn.
+It runs the contract's done check, then `checks.fast`, then `checks.select`, each from the tree's top.
+`checks.fast` and `checks.select` get `{base}` filled in with `branches.base`, shell-quoted, and every check the brief runs gets two environment variables:
+
+- `KEEL_BASE`, the base, as `branches.base` resolves it;
+- `KEEL_MERGE_BASE`, `git merge-base HEAD origin/<base>`, or against the local base branch when origin has none, empty when neither shares history with HEAD; the brief prints which it used, or that there is none.
+
+A check's command, exit and the last 40 lines of its output are printed as they are, and its result is cached by the code it ran on and the base and merge base it was given, so a second brief on the same commit reruns nothing.
+A tree with uncommitted files is never cached.
+A failing check is reported with its exit, never read as nothing to run.
+Each check gets 180 seconds, so all three fit in one 600000 ms Bash call; one that runs past it reports exit 124, is not cached, and is left to the verifier.
+`checks.gate` starts a stack, so the brief only names it, with `{base}` filled in, for the verifier to run once the change is visible.
+The brief ends with which checks ran, each one's exit, and whether it ran now, was cached or timed out.
+
+Which tests a diff reaches is the repository's call, made by its own commands, and keel adds no selection of its own.
+A selector should fail safe to a full run when it cannot tell.
 
 ## keel config
 

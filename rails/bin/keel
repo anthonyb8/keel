@@ -53,7 +53,8 @@
 #                             write keel stats as one page under ~/.local/state/keel and open it
 #   keel verdict [--json]     the last keel-verifier's verdict for this tree; passes only on a pass at HEAD
 #   keel verify-brief         what a verifier starts from: base, commits, diff stat, and the done
-#                             check's and the repo config's checks.fast results, cached by the code they ran on
+#                             check's and the repo config's checks.fast and checks.select results,
+#                             cached by the code they ran on, and checks.gate named
 #   keel issue begin [ID]     issue steps 1 and 2: the ID, else the branch's, its state and open
 #                             blockers, and go (exit 0), or stop or ask (exit 2) with why
 #   keel ship commit --files <path>... --message <file>
@@ -1372,9 +1373,9 @@ contract_check() {
 
 # Runs the done command from the tree's root with a timeout; prints its exit
 # code on the first line and the last 40 lines of its output after it.
-run_done_check() { # run_done_check <tree> <command>
+run_done_check() { # run_done_check <tree> <command> [timeout in seconds]
   local out code=0
-  out=$(cd "$1" && timeout "${KEEL_DONE_TIMEOUT:-600}" bash -c "$2" 2>&1) || code=$?
+  out=$(cd "$1" && timeout "${3:-${KEEL_DONE_TIMEOUT:-600}}" bash -c "$2" 2>&1) || code=$?
   echo "$code"
   tail -n 40 <<<"$out"
 }
@@ -1620,20 +1621,38 @@ event_log() { # event_log <exit code>
 }
 
 # A verifier opens by rebuilding the same facts every round, so verify-brief
-# gathers them once: facts and raw output only, never a judgement. A check's
-# result is cached by the code it ran on, HEAD^{tree}, and a dirty tree is
-# never cached, since that key does not cover uncommitted files.
+# gathers them once: facts and raw output only, never a judgement. It runs the
+# contract's done check, then the repo config's checks.fast and checks.select,
+# with {base} filled in and KEEL_BASE and KEEL_MERGE_BASE exported, so a
+# repository's own selectors scope them to the diff; checks.gate starts a stack,
+# so it is only named. A check's result is cached by the code it ran on,
+# HEAD^{tree}, and a dirty tree is never cached, since that key does not cover
+# uncommitted files. Each check gets BRIEF_TIMEOUT seconds, so all three fit in
+# the verifier's 600000 ms Bash call; the test suite lowers it with
+# KEEL_BRIEF_TIMEOUT rather than wait minutes for one to time out.
+BRIEF_TIMEOUT=${KEEL_BRIEF_TIMEOUT:-180}
+BRIEF_SUMMARY=()
+
 verify_brief() {
-  local tree code dirty base fast ref dir done_cmd
+  local tree code dirty base qbase fast select gate ref dir done_cmd merge_base="" merge_ref=""
   tree=$(tree_of "$PWD")
   code=$(git -C "$tree" rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null) || die "$tree has no commit to verify"
   dirty=$(git -C "$tree" status --porcelain)
   base=$(config_get branches.base "$tree") || exit 1
   fast=$(config_get checks.fast "$tree") || exit 1
+  select=$(config_get checks.select "$tree") || exit 1
+  gate=$(config_get checks.gate "$tree") || exit 1
   ref=""
   if [[ -n "$base" ]] && git -C "$tree" rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then
     ref="origin/$base"
   fi
+  for merge_ref in ${base:+"origin/$base" "$base"}; do
+    merge_base=$(git -C "$tree" merge-base HEAD "$merge_ref" 2>/dev/null) && break
+  done
+  export KEEL_BASE="$base" KEEL_MERGE_BASE="$merge_base"
+  # The base can come from origin's default branch, so it is quoted before it
+  # goes into a command bash runs.
+  qbase=$(printf '%q' "$base")
   echo "tree: $tree"
   echo "HEAD: $(git -C "$tree" rev-parse --short=12 HEAD), code ${code:0:12}"
   if [[ -n "$ref" ]]; then
@@ -1644,6 +1663,11 @@ verify_brief() {
     git -C "$tree" diff --stat "$ref...HEAD" 2>/dev/null | sed 's/^/  /' || echo "  no history shared with $ref, so no diff against it"
   else
     echo "base: unknown"
+  fi
+  if [[ -n "$merge_base" ]]; then
+    echo "merge base: ${merge_base:0:12}, of HEAD and $merge_ref"
+  else
+    echo "merge base: none, since no origin/<base> or local base ref shares history with HEAD; KEEL_MERGE_BASE is empty"
   fi
   if [[ -n "$dirty" ]]; then
     echo "uncommitted, so no check below is cached:"
@@ -1662,30 +1686,60 @@ verify_brief() {
     echo "done check: none"
   fi
   if [[ -n "$fast" ]]; then
-    brief_check check "$fast" "$tree" "$code" "$dirty"
+    brief_check checks.fast "${fast//'{base}'/"$qbase"}" "$tree" "$code" "$dirty"
   else
-    echo "checks: none; the repo config sets no checks.fast"
+    echo "checks.fast: none; the repo config sets none"
+  fi
+  if [[ -n "$select" ]]; then
+    brief_check checks.select "${select//'{base}'/"$qbase"}" "$tree" "$code" "$dirty"
+  else
+    echo "checks.select: none; the repo config sets none"
+  fi
+  if [[ -n "$gate" ]]; then
+    echo "checks.gate: ${gate//'{base}'/"$qbase"}"
+    echo "  not run here, since it starts a stack: the verifier runs it once the change is visible"
+  else
+    echo "checks.gate: none; the repo config sets none"
+  fi
+  if ((${#BRIEF_SUMMARY[@]})); then
+    echo "checks run:"
+    printf '  %s\n' "${BRIEF_SUMMARY[@]}"
+  else
+    echo "checks run: none"
   fi
 }
 
+# A check that times out exits 124 and is never cached, so the next brief tries
+# it again; until then the verifier runs it itself. The key covers the base and
+# merge base a check is given as well as the code and the command, since a
+# diff-scoped check on the same code picks differently against another base.
 brief_check() { # brief_check <label> <command> <tree> <code> <dirty>
-  local file result at code out
-  file="$STATE_DIR/verify-brief/$(tree_key "$3")/$(printf '%s\n%s' "$4" "$2" | sha256sum | cut -c1-32).json"
+  local file result at code out status short
+  file="$STATE_DIR/verify-brief/$(tree_key "$3")/$(printf '%s\n%s\n%s\n%s' "$4" "$KEEL_BASE" "$KEEL_MERGE_BASE" "$2" | sha256sum | cut -c1-32).json"
   echo "$1: $2"
   if [[ -z "$5" && -f "$file" ]] && at=$(jq -er .at "$file" 2>/dev/null); then
     code=$(jq -r .exit "$file")
     out=$(jq -r .out "$file")
-    echo "  exit $code, cached from $at on this code"
+    short=cached
+    status="cached from $at on this code"
   else
-    result=$(run_done_check "$3" "$2")
+    result=$(run_done_check "$3" "$2" "$BRIEF_TIMEOUT")
     code=$(head -1 <<<"$result")
     out=$(tail -n +2 <<<"$result")
-    echo "  exit $code, ran now"
-    if [[ -z "$5" ]]; then
-      mkdir -p "$(dirname "$file")"
-      jq -n --arg at "$(now)" --argjson exit "$code" --arg out "$out" '{at: $at, exit: $exit, out: $out}' | write_atomic "$file"
+    if ((code == 124)); then
+      short="timed out"
+      status="timed out after ${BRIEF_TIMEOUT}s, so the verifier runs it itself"
+    else
+      short="ran now"
+      status="ran now"
+      if [[ -z "$5" ]]; then
+        mkdir -p "$(dirname "$file")"
+        jq -n --arg at "$(now)" --argjson exit "$code" --arg out "$out" '{at: $at, exit: $exit, out: $out}' | write_atomic "$file"
+      fi
     fi
   fi
+  echo "  exit $code, $status"
+  BRIEF_SUMMARY+=("$1: exit $code, $short")
   [[ -z "$out" ]] || echo "  ${out//$'\n'/$'\n'  }"
 }
 
