@@ -26,7 +26,7 @@ keel use <version>           # and back to a release
 A switch runs the target's own `install.sh`, which swaps `~/.keel/current` in one rename, merges its settings and relinks its skills.
 `~/.keel/versions` keeps the newest 5 releases, and whichever is in use or was before it.
 
-`~/.keel/you` holds your own rules (`CLAUDE.md`), `VOICE.md`, `OPINIONS.md` and `settings.json`.
+`~/.keel/you` holds your own rules (`CLAUDE.md`), `VOICE.md`, `OPINIONS.md`, `settings.json` and `repos/`, the repo config.
 `keel init`, which `install.sh` runs, makes it from `templates/you/` and keeps any file already there, with a local git history and no remote.
 keel's rules in `rules/keel.md` import your `CLAUDE.md`, and keel's settings are merged into yours rather than linked, since Claude Code writes to that file: each install takes out what the last keel added, keeps your entries and Claude Code's, and adds the new ones.
 
@@ -55,6 +55,7 @@ The variable is set by `keel claude` alone, never in the shell or a settings fil
   A subagent's empty tree goes back to the pool when it stops; `keel sweep --apply` catches the rest, except trees listed in `~/.config/keel/keep`.
 - **Packs.** keel reads harness's packs from `~/.config/harness/packs` (or `$KEEL_PACKS`), read-only, until packs move into their repositories.
   A session in a repository a pack owns gets the pack's rules, with a note that where they name `harness <verb>`, the session runs `keel <verb>`.
+- **Repo config.** `~/.keel/you/repos/*.toml` says how keel works in each group of repositories, matched by origin URL: the base, protected branches, checks, stack, e2e runner and the repository's own docs. `keel config` prints it over keel's defaults and `keel config check` checks a file against its tree; [docs/config.md](docs/config.md) lists the fields. Nothing reads it yet: packs still decide.
 - **Verify brief.** `keel verify-brief` prints what a verifier starts from: the base, the commits and diff stat against it, and the contract's done check and each command in the pack's `checks` file, one per line, with its exit and output tail, cached by the code it ran on so a second round reruns nothing unchanged; a tree with uncommitted files is never cached, and a check that reads state outside the tree, such as `keel verdict`, does not belong in it.
 - **Stacks.** `keel stack up` starts the tree's stack through the pack's `stack` script and prints its URL once it serves; `keel stack down` stops it.
   `keel e2e` runs browser tests against it from a container on no network but the stack's ports.
@@ -87,7 +88,7 @@ Each directory is created by the row that first puts something in it.
 
 ```
 rules/       keel.md, keel's own rules
-rails/       bin/keel, settings.json and its hooks, lib/ (git-guard.py, sockrelay.mjs), shell/keel.zsh
+rails/       bin/keel, settings.json and its hooks, lib/ (git-guard.py, config.py, sockrelay.mjs), shell/keel.zsh
 method/      router.md, playbooks/, skills/ and agents/keel-agent.md, linked into ~/.keel
 trust/       the contract, its hooks and skills
 learning/    skills/keel-reflect, eval.sh, evals/<playbook>/ and their results

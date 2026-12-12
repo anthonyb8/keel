@@ -1,0 +1,86 @@
+# Repo config
+
+keel learns how to work in a repository from a config file in `~/.keel/you/repos/`, matched by the repository's origin URL.
+Skills and scripts read the facts they need, such as the base branch, the checks or the stack, in one call to `keel config`.
+The file holds facts and commands only; anything that takes judgment stays in the prose rules beside it.
+
+## Where it lives and how it matches
+
+Each file is `~/.keel/you/repos/<name>.toml`, one per group of repositories, usually one GitHub owner.
+Its `match` key lists origin URL globs, such as `*github.com[/:]acme/*`, matched as Python's `fnmatch` matches, so `*` crosses `/`.
+Files are read in name order, and the first whose `match` globs the origin URL wins.
+A repository that needs something different gets its own file, named to sort before its group's.
+A repository with no origin, or one no file matches, gets keel's defaults.
+
+Every file is parsed and checked on every lookup, not only by `keel config check`.
+An unknown key, a wrong type or a TOML error makes every lookup fail, naming the file, so a typo such as `[branchs]` can never silently drop a protected branch.
+
+`keel init` copies `templates/you/repos/` into `~/.keel/you` when it has no `repos/` yet.
+The copy holds `example.toml`, which documents every key and matches nothing, since its `match` is empty.
+
+## Why it lives outside the repository
+
+The config lives outside every tree, so a branch cannot loosen its own rules.
+Every copy of a repository, whether the main checkout, a pool tree, a gate checkout or a second clone, reads the same file through its origin URL, with nothing in the repository and nothing registered.
+`~/.keel/you` is a private git repository, so the config has a history, and syncing a machine is one push.
+
+## Fields
+
+Every key is optional except `match`.
+A command is one string, run from the tree's top, and can use the placeholders `{base}`, `{pr}` and `{spec}`, and no other.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `match` | list of strings | origin URL globs; `[]` matches nothing |
+| `rules` | string | the prose rules file, beside the config file, such as `acme.md` |
+| `branches.base` | string | the branch trees are cut from and pull requests go into |
+| `branches.protected` | list of strings | branches no session may move, beyond the base and the default branch |
+| `branches.merge` | table | the merge method each target branch takes, `squash` or `commit` |
+| `linear.team` | string | the Linear team issues are filed in |
+| `linear.key` | string | the name of the environment variable holding the Linear API key, never the key |
+| `checks.fast` | command | the quick check after each change |
+| `checks.gate` | command | the full gate, run once the change is visible |
+| `checks.select` | command | prints what a diff against `{base}` reaches |
+| `provision.run` | command | prepares a freshly leased tree |
+| `stack.run` | command | starts the tree's stack in the foreground |
+| `stack.url` | command | prints the URL the stack serves |
+| `stack.ports` | command | prints the stack's ports, one `name port` per line |
+| `stack.release` | command | frees what the stack keeps after it stops |
+| `stack.reset` | command | added to `stack.run` on a tree's first start and after a `reset_when` path changes |
+| `stack.reset_when` | string | the paths whose change needs a reset |
+| `stack.sign_in` | string | how to sign in, printed with the URL |
+| `e2e.run` | command | runs the browser tests, or the one `{spec}` |
+| `e2e.dir` | path | where the browser tests live |
+| `e2e.name` | string | how a spec file is named |
+| `e2e.login` | path | the file that signs a test in |
+| `after.push` | command | runs after a push to a branch with an open pull request |
+| `after.pr` | command | runs after a pull request is opened |
+| `repo.roles` | list of strings | the roles a change can be seen as |
+| `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them |
+| `repo.<name>` | path | any other key names a path in the repository, such as `testing` or `schema` |
+
+`templates/you/repos/example.toml` sets every key, with a comment on each.
+
+## Defaults
+
+A repository no file matches, and every key a matched file leaves out, gets keel's defaults:
+
+- `branches.base` is the default branch, from `origin/HEAD`.
+  A base the file names that origin lacks also falls back to the default branch, since a group's base may be missing from one of its repositories.
+- `branches.protected` always holds the base and the default branch, added to any list the file gives.
+  A clone with no `origin/HEAD` cannot say which branch is the default, so `main` and `master` both count.
+- `checks.fast` is `npm test` when `package.json` has a `test` script.
+- `provision.run` is `npm ci` when the tree has a `package-lock.json`, skipped while the lockfile and Node are unchanged since the last install.
+- No stack, no rules and no Linear team.
+
+## keel config
+
+`keel config [key] [--json] [--sources] [dir]` prints the config for the repository at `dir`, the current directory by default, as keel will use it.
+With no key it prints every value as `key = value`.
+A dotted key, such as `e2e.run` or `branches.merge.staging`, prints one value: a string as it is, a list one item per line, and a table as `key = value` lines with full dotted keys.
+A key that is unset prints nothing, and a key that cannot exist fails.
+`--json` prints the value as JSON, `null` when it is unset.
+`--sources` names where each value came from, the config file's path or `default`, after it on its line, or with `--json` as `{"value": ..., "sources": {key: source}}`.
+
+`keel config check [file]` checks a config file, else the one the current repository matches, against the current tree.
+It fails, naming the key, on an unknown key, a wrong type, a path-typed key or `rules` naming a file that does not exist, a `repo.skills` name missing from `.claude/skills/`, a command running `npm run <script>`, `npm test` or `npm start` that `package.json` does not have, and an unknown placeholder.

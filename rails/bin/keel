@@ -13,6 +13,13 @@
 #   keel base [dir]           print the base branch that pack names, if any
 #   keel protected [dir]      print the branches no session may move: the base, the default
 #                             branch and the pack's `protected` list
+#   keel config [key] [--json] [--sources] [dir]
+#                             how keel works in the repository at dir (default: the current one): the
+#                             first ~/.keel/you/repos/*.toml whose `match` globs its origin, over keel's
+#                             defaults; a dotted key such as e2e.run prints one value, --sources names
+#                             where each came from; docs/config.md
+#   keel config check [file]  check a config file, else the one this repository matches, against this
+#                             tree: unknown keys, wrong types, missing paths and package.json scripts
 #   keel provision [dir]      prepare a fresh worktree: the pack's provision script, else the default
 #   keel sweep [--apply]      return idle keel-leased trees in this repo's pool that hold no work,
 #                             and release the stacks of trees already returned
@@ -921,7 +928,7 @@ init() {
   mkdir -p "$you"
   for f in "$TEMPLATES_DIR"/you/*; do
     [[ -e "$you/${f##*/}" ]] && continue
-    cp "$f" "$you/${f##*/}"
+    cp -r "$f" "$you/${f##*/}"
     echo "wrote    $you/${f##*/}"
   done
   if [[ ! -d "$you/.git" ]]; then
@@ -2201,7 +2208,7 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use pack base protected provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
+HELPED=" init version update rollback use pack base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
 NEEDS_VERB=" run linear stack ship issue merge review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
@@ -2220,6 +2227,7 @@ use) use "$@" ;;
 pack) pack_for "${1:-$PWD}" ;;
 base) base_for "${1:-$PWD}" ;;
 protected) protected_for "${1:-$PWD}" ;;
+config) exec python3 -I "$LIB_DIR/config.py" "$HOME/.keel/you/repos" "$@" ;;
 provision) provision "${1:-$PWD}" ;;
 sweep) sweep "${1:-}" ;;
 run) event_start "run${1:+ $1}" "$@"; run "$@" ;;

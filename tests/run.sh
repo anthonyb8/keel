@@ -111,6 +111,13 @@ out=$("$ROOT/install.sh" --check)
 check "--check names a file gone from ~/.keel/you MISSING" grep -qx "MISSING: $YOU/OPINIONS.md, which \`keel init\` makes" <<<"$out"
 "$ROOT/install.sh" >/dev/null
 check "and install writes it again" cmp "$ROOT/templates/you/OPINIONS.md" "$YOU/OPINIONS.md"
+check "install copies the repo config example into ~/.keel/you/repos" cmp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/example.toml"
+rm "$YOU/repos/example.toml"
+echo 'match = []' >"$YOU/repos/mine.toml"
+"$ROOT/install.sh" >/dev/null
+eq "a repos dir you already have is kept as it is" "mine.toml" "$(ls "$YOU/repos")"
+check "and --check does not ask for the example back" "$ROOT/install.sh" --check
+rm "$YOU/repos/mine.toml" && cp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/"
 
 section "settings merge"
 live="$YOU/settings.json"
@@ -250,6 +257,106 @@ echo release >"$PACK/protected"
 eq "the base, the default branch and the pack's list are protected" "$(printf 'develop\nmain\nrelease')" "$($K protected "$ACME")"
 eq "a repo without the pack's list protects its default" "main" "$($K protected "$OTHER")"
 rm "$PACK/protected"
+
+section "repo config"
+REPOS="$HOME/.keel/you/repos"
+cat >"$REPOS/acme.toml" <<'TOML'
+match = ["*/remotes/acme/*"]
+[branches]
+base = "develop"
+protected = ["release"]
+merge = { develop = "squash", "release/1.0" = "commit" }
+TOML
+eq "a repo a config file matches gets its base" "develop" "$($K config branches.base "$ACME")"
+eq "its protected list adds the base and the default branch" "$(printf 'develop\nmain\nrelease')" "$($K config branches.protected "$ACME")"
+eq "--sources names the file a value came from" "branches.base = \"develop\"  # $REPOS/acme.toml" "$($K config branches.base --sources "$ACME")"
+eq "a table prints as full key = value lines, quoting a key that is not bare" "$(printf 'branches.merge.develop = "squash"\nbranches.merge."release/1.0" = "commit"')" "$($K config branches.merge "$ACME")"
+eq "--json prints JSON for jq" "squash" "$($K config branches --json "$ACME" | jq -r '.merge.develop')"
+eq "a key the file leaves unset prints nothing" "" "$($K config stack.run "$ACME")"
+eq "and is null as JSON" "null" "$($K config stack.run --json "$ACME")"
+refute "a key that cannot exist fails" "$K" config stak.run "$ACME"
+eq "with no dir it reads the current directory" "develop" "$(cd "$ACME" && $K config branches.base)"
+eq "a repo without the file's base falls back to its default branch" \
+  "branches.base = \"main\"  # default, since origin has no develop" "$($K config branches.base --sources "$SITE")"
+out=$($K config --sources "$OTHER")
+eq "a repo no file matches shows every value as a default" "branches.base = \"main\"  # default|branches.protected = [\"main\"]  # default" "$(paste -sd'|' <<<"$out")"
+mkdir -p "$T/no-git"
+echo '{"scripts":{"test":"vitest"}}' >"$T/no-git/package.json"
+echo '{}' >"$T/no-git/package-lock.json"
+eq "the default fast check is npm test when package.json has a test script" "npm test" "$($K config checks.fast "$T/no-git")"
+eq "the default provision is npm ci when there is a lockfile" "npm ci" "$($K config provision.run "$T/no-git")"
+eq "with no origin/HEAD, main and master are both protected and there is no base" "main|master|" \
+  "$($K config branches.protected "$T/no-git" | paste -sd'|')|$($K config branches.base "$T/no-git")"
+printf 'match = ["*/remotes/acme/app"]\n[linear]\nteam = "APP"\n' >"$REPOS/0-app.toml"
+eq "the first file in name order wins, whole: nothing merges from the next" "APP|main" \
+  "$($K config linear.team "$ACME")|$($K config branches.base "$ACME")"
+rm "$REPOS/0-app.toml"
+# A real group glob against GitHub's own origin forms, ssh and https: the [/:]
+# class takes either separator and * crosses /.
+E="$T/endo-clone"
+git init -q -b main "$E"
+git -C "$E" commit -q --allow-empty -m root
+git -C "$E" update-ref refs/remotes/origin/main HEAD
+git -C "$E" update-ref refs/remotes/origin/development HEAD
+git -C "$E" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+printf 'match = ["*github.com[/:]endoox/*"]\n[branches]\nbase = "development"\n' >"$REPOS/endo.toml"
+git -C "$E" remote add origin git@github.com:endoox/app.git
+eq "a group glob matches an ssh GitHub origin" "development" "$($K config branches.base "$E")"
+git -C "$E" remote set-url origin https://github.com/endoox/app.git
+eq "and an https one" "development" "$($K config branches.base "$E")"
+git -C "$E" remote set-url origin git@github.com:endooxx/app.git
+eq "but not another owner whose name starts the same" "main" "$($K config branches.base "$E")"
+rm "$REPOS/endo.toml"
+printf '[stak]\nrun = "x"\n' >>"$REPOS/acme.toml"
+refute "a misspelt section fails every lookup" "$K" config branches.base "$ACME"
+check "naming the file and the key" grep -qx "keel: $REPOS/acme.toml: stak: unknown key" <<<"$($K config "$ACME" 2>&1)"
+refute "even in a repo the file does not match" "$K" config "$OTHER"
+sed -i '/^\[stak\]/,$d' "$REPOS/acme.toml"
+sed -i 's/^base = "develop"/base = 1/' "$REPOS/acme.toml"
+check "a wrong type fails, naming the key" grep -qx "keel: $REPOS/acme.toml: branches.base: should be a string" <<<"$($K config "$ACME" 2>&1)"
+sed -i 's/^base = 1/base = "develop"/' "$REPOS/acme.toml"
+echo 'match = [' >"$REPOS/broken.toml"
+check "a file that is not TOML fails every lookup, naming it" grep -q "keel: $REPOS/broken.toml: not valid TOML" <<<"$($K config "$OTHER" 2>&1)"
+rm "$REPOS/broken.toml"
+
+configcheck() { (cd "$ACME" && $K config check "$@"); }
+eq "check passes a matched file the tree satisfies" "$REPOS/acme.toml: ok" "$(configcheck)"
+printf '[repo]\ntesting = "docs/testing.md"\n' >>"$REPOS/acme.toml"
+refute "check fails on a [repo] path the tree does not have" configcheck
+check "naming the key" grep -q "acme.toml: repo.testing: docs/testing.md does not exist" <<<"$(configcheck)"
+mkdir -p "$ACME/docs" && touch "$ACME/docs/testing.md"
+check "and passes once it exists" configcheck
+cp "$REPOS/acme.toml" "$T/stak.toml" && printf '[stak]\nrun = "x"\n' >>"$T/stak.toml"
+check "check on a file fails on a misspelt key, naming it" grep -qx "$T/stak.toml: stak: unknown key" <<<"$(configcheck "$T/stak.toml")"
+refute "and exits non-zero" configcheck "$T/stak.toml"
+cat >"$T/bad.toml" <<'TOML'
+match = []
+rules = "gone.md"
+[checks]
+fast = "npm run lint && npm test"
+select = "node select.mjs {branch} ${HOME} {base}"
+[e2e]
+dir = "e2e"
+[repo]
+skills = { build = ["style"] }
+TOML
+echo '{"scripts":{"test":"vitest"}}' >"$ACME/package.json"
+eq "check names every missing path, script, skill and unknown placeholder" "$(printf '%s\n' \
+  "$T/bad.toml: rules: gone.md is not beside the config file" \
+  "$T/bad.toml: checks.fast: runs npm script lint, which package.json does not have" \
+  "$T/bad.toml: checks.select: unknown placeholder {branch}; a command can use {base}, {pr} and {spec}" \
+  "$T/bad.toml: e2e.dir: e2e does not exist in $ACME" \
+  "$T/bad.toml: repo.skills.build: no skill style in $ACME/.claude/skills")" "$(configcheck "$T/bad.toml")"
+eq "check in a repo no file matches says the defaults apply" "no config in $REPOS matches this repository; keel's defaults apply" "$(cd "$OTHER" && $K config check)"
+# The example sets every key, so it passing in a tree that has what it names
+# shows each key and type it documents is one keel accepts.
+EX="$T/example-tree"
+mkdir -p "$EX/e2e" "$EX/docs" "$EX/supabase" "$EX/.claude/skills/code-style" "$EX/.claude/skills/testing" "$T/example-repos"
+touch "$EX/e2e/login.ts" "$EX/docs/testing.md" "$EX/supabase/schema.sql" "$T/example-repos/example.md"
+echo '{"scripts":{"check":"x","gate":"x","start":"x"}}' >"$EX/package.json"
+cp "$ROOT/templates/you/repos/example.toml" "$T/example-repos/"
+eq "the shipped example passes check in a tree that has what it names" "$T/example-repos/example.toml: ok" "$(cd "$EX" && $K config check "$T/example-repos/example.toml")"
+rm -r "$ACME/docs" "$ACME/package.json" "$REPOS/acme.toml"
 
 section "templates"
 mkdir -p "$PACK/templates"
@@ -500,7 +607,7 @@ section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
