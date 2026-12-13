@@ -148,6 +148,12 @@ One git-guard refuses is not run, and is reported with git-guard's reason as `re
 Inside a contracted run none runs, since a contract's grants never cover one, and each is reported as `skipped`.
 The ask to push or open the pull request covers its after-commands.
 
+`keel ship pr` makes the pull request name every issue of the branch, so Linear's GitHub integration moves each with it: the issues of the run holding the tree, then each id of `linear.team` that starts a commit headline since `origin/<base>`.
+An id counts as named only after one of Linear's magic words, such as `Fixes`, `Closes`, `Part of` or `Ref`, in any case, alone or heading a list such as `Fixes ANB-1, ANB-2 and ANB-3`; a bare mention does not.
+When it opens a pull request, it adds one line, `Fixes` and the ids the body does not name, after a blank line at the end of a copy of the body, leaves the agent's file as it is, and lists them under `fixes`.
+It never edits an open pull request's body: after a push to a branch with one, it lists the ids that body does not name under `unlinked`, and adds nothing when gh cannot read the pull request.
+Without `linear.team`, only the run's issues count.
+
 `keel merge <squash|commit>` reads `branches.merge` for the pull request's base, and when it names the other method, exits 2 saying which the base takes, such as `staging takes a merge commit: keel merge commit`.
 `squash` is a squash and `commit` a merge commit; a base with no entry takes either.
 

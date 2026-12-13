@@ -1999,10 +1999,54 @@ ship_join_issue() { # ship_join_issue <tree>
   ) >/dev/null 2>&1 || true
 }
 
+# The issues a PR from the tree is for, one per line, each once: the issues of
+# the run holding the tree, then each id of the repository's team that starts
+# a commit headline since origin/<base>, oldest first, so a project's PR names
+# every issue it built. Best effort: what keel cannot read adds nothing.
+ship_issue_ids() { # ship_issue_ids <tree> <base>
+  (
+    if run_holding "$1" >/dev/null; then jq -r '(.issues // [])[]' "$(run_dir "$1")/status.json"; fi
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ && -n "$2" ]] || exit 0
+    git -C "$1" rev-parse --verify --quiet "origin/$2^{commit}" >/dev/null || exit 0
+    git -C "$1" log --reverse --format=%s "origin/$2..HEAD" |
+      grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+"
+  ) 2>/dev/null | awk 'NF && !seen[$0]++' || true
+}
+
+# Of the ids, one per line, those the PR body does not link yet. Linear links
+# an issue only when one of its magic words comes before the id, as in "Fixes
+# ANB-1" or "Part of ANB-1, ANB-2 and ANB-3", in any case; a bare mention links
+# nothing, and a deliberate "Part of" counts as linked.
+SHIP_LINK_WORDS='clos(e|es|ed|ing)|fix(es|ed|ing)?|resolv(e|es|ed|ing)|complet(e|es|ed|ing)|refs?|references|part[[:space:]]+of|relate(d|s)[[:space:]]+to|contributes[[:space:]]+to|towards?'
+
+ship_unlinked() { # ship_unlinked <ids> <body>
+  local id='[[:alnum:]]+-[0-9]+' sep='([[:space:]]*,[[:space:]]*(and[[:space:]]+)?|[[:space:]]+and[[:space:]]+)' linked
+  [[ -n "$1" ]] || return 0
+  linked=$(grep -oiE "(^|[^[:alnum:]_])($SHIP_LINK_WORDS):?[[:space:]]+$id($sep$id)*" <<<"$2" |
+    grep -oE "$id" | tr '[:lower:]' '[:upper:]' || true)
+  grep -vxF -f <(printf '%s' "$linked") <<<"$1" || true
+}
+
+# After a push to a branch whose PR is already open, the branch's issues that
+# PR's body does not link, as `unlinked`. keel never edits the body, which is
+# a separate ask, so it only reports them. Best effort, since the push has
+# landed: a gh that fails, or a repository off GitHub, adds no fact.
+ship_unlinked_fact() { # ship_unlinked_fact <tree> <PR url or branch>
+  local base ids pr missing
+  base=$(config_get branches.base "$1" 2>/dev/null) || return 0
+  ids=$(ship_issue_ids "$1" "$base")
+  [[ -n "$ids" ]] || return 0
+  pr=$(cd "$1" && gh pr view "$2" --json state,baseRefName,body 2>/dev/null) || return 0
+  jq -e --arg b "$base" '.state == "OPEN" and .baseRefName == $b' <<<"$pr" >/dev/null 2>&1 || return 0
+  missing=$(ship_unlinked "$ids" "$(jq -r '.body // ""' <<<"$pr")")
+  [[ -z "$missing" ]] || ship_fact unlinked "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
+}
+
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
   local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
-  local after_push="" after_pr="" n
+  local after_push="" after_pr="" n missing=""
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
   case "$verb" in commit | push | pr) shift ;; *) die "$usage" ;; esac
@@ -2119,9 +2163,21 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # and counts as a push. A new PR runs after.pr only.
   if [[ "$verb" == pr && -z "$open" ]]; then
     [[ "$contracted" == false ]] || draft=(--draft)
+    # Each issue of the branch the body does not link, read after the commit
+    # above, gets one Fixes line after a blank line at the end of the body gh
+    # reads on stdin, so Linear moves it with the PR; the agent's own file is
+    # left as it is.
+    missing=$(ship_unlinked "$(ship_issue_ids "$tree" "$base")" "$(<"$body")")
+    [[ -z "$missing" ]] || ship_fact fixes "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
     # No --head: the push above set the branch's upstream, and git-guard refuses --head in a run.
-    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body"
-    url=$(cd "$tree" && gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body" 2>&1) ||
+    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file -
+    url=$(cd "$tree" && {
+      cat "$body"
+      if [[ -n "$missing" ]]; then
+        [[ -z "$(tail -c1 "$body")" ]] || echo
+        printf '\nFixes %s\n' "${missing//$'\n'/, }"
+      fi
+    } | gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file - 2>&1) ||
       die "gh could not open the PR: $url"
     url=$(tail -1 <<<"$url")
     [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$contracted"
@@ -2133,6 +2189,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
       ship_after push "$after_push" "$n" "$tree" "$contracted"
     done
   fi
+  ship_unlinked_fact "$tree" "${open:-$branch}"
   jq -n --argjson f "$SHIP_FACTS" --arg u "$open" '{result: "pushed"} + (if $u == "" then {} else {pr: $u} end) + $f'
 }
 

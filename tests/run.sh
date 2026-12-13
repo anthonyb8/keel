@@ -1838,14 +1838,16 @@ rm -f "$T/stubs/gh"
 
 section "ship"
 # keel ship against a clone of acme's remote and a gh stub that lists the PRs
-# in $T/ship-prs.json and logs each pr create.
+# in $T/ship-prs.json, logs each pr create and keeps the body it reads on stdin,
+# and answers pr view from $T/ship-pr-view.json, failing when it is absent.
 SR="$T/work/acme/ship"
 git clone -q "$T/remotes/acme/app" "$SR"
 cat >"$T/stubs/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
 "pr list") cat "$T/ship-prs.json" ;;
-"pr create") printf '%s\n' "$*" >>"$T/ship-creates"; echo "https://github.test/acme/app/pull/7" ;;
+"pr create") printf '%s\n' "$*" >>"$T/ship-creates"; cat >"$T/ship-pr-body"; echo "https://github.test/acme/app/pull/7" ;;
+"pr view") cat "$T/ship-pr-view.json" 2>/dev/null || exit 1 ;;
 *) echo "gh stub: unexpected $*" >&2; exit 9 ;;
 esac
 STUB
@@ -1911,8 +1913,8 @@ jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s1",agent_
 printf 'The body.\n' >"$T/ship-body"
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "pr, with a pass for this code, pushes and opens the PR into the base" \
-  "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file $T/ship-body" \
-  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")"
+  "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file -|The body." \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")|$(cat "$T/ship-pr-body")"
 eq "the new PR runs after.pr once, with {pr} filled in, and not after.push" "pr 7|pr 7 0 |echo pr 7 >>$T/after-log" \
   "$(cat "$T/after-log")|$(afters "$res")|$(shipped "$res" '.after[0].command')"
 rm "$T/after-log"
@@ -1968,7 +1970,7 @@ printf 'goal: g\ndone: false\ngrants: commit, push, draft-pr\n\nNotes.\n' >"$T/s
 jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s3",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
-  "exit 0|opened|pr create --draft --base develop --title Ship things --body-file $T/ship-body" \
+  "exit 0|opened|pr create --draft --base develop --title Ship things --body-file -" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
 eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
   "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
@@ -2019,6 +2021,54 @@ eq "a ship commit whose issue cannot be recorded still exits 0 as committed" 'ex
 (cd "$SR" && "$K" run stop "done" >/dev/null)
 res=$(cd "$SR" && "$K" run issue add ANB-144 2>&1; echo "exit $?")
 eq "outside a run keel run issue add fails with no active run" "exit 1|keel: no active run in $SR" "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res")"
+# ANB-157, the journey: keel ship pr ends the body gh reads with one Fixes line
+# for each issue of the run, or starting a commit headline on the branch, that
+# the body does not link with one of Linear's magic words, so each moves with the PR.
+acme_config
+git -C "$SR" switch -q -c feature/anb-140-links origin/develop
+(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null && "$K" run issue add ANB-143)
+echo j >"$SR/j.txt" && printf 'Add the export\n\nWhy.\n' >"$T/ship-msg-j"
+ks_ commit --files j.txt --message "$T/ship-msg-j" >/dev/null
+links() { # links <body, printf %b>: the exit, the body gh read as JSON, the fixes fact, and the agent's file as JSON
+  printf '%b' "$1" >"$T/ship-links-body"
+  res=$(ks_ pr --skip-verify trial --title t --body "$T/ship-links-body")
+  echo "$(tail -1 <<<"$res")|$(jq -Rs . "$T/ship-pr-body")|$(shipped "$res" '.fixes // [] | join(",")')|$(jq -Rs . "$T/ship-links-body")"
+}
+eq "a run with ANB-140 and ANB-143 whose body links only ANB-140 opens a PR ending in Fixes ANB-143, the agent's file as it was" \
+  'exit 0|"Export rows.\n\nFixes ANB-140\n\nFixes ANB-143\n"|ANB-143|"Export rows.\n\nFixes ANB-140"' "$(links 'Export rows.\n\nFixes ANB-140')"
+eq "a body that only mentions the issues gets Fixes for both, since a bare id links nothing" \
+  'exit 0|"See ANB-140 and ANB-143.\n\nFixes ANB-140, ANB-143\n"|ANB-140,ANB-143|"See ANB-140 and ANB-143.\n"' "$(links 'See ANB-140 and ANB-143.\n')"
+eq "a body linking both in a lowercase list passes through unchanged" \
+  'exit 0|"closes anb-140 and ANB-143\n"||"closes anb-140 and ANB-143\n"' "$(links 'closes anb-140 and ANB-143\n')"
+eq "a deliberate Part of counts as linked, so it gets no Fixes" \
+  'exit 0|"Part of ANB-140, ANB-143\n"||"Part of ANB-140, ANB-143\n"' "$(links 'Part of ANB-140, ANB-143\n')"
+(cd "$SR" && "$K" run issue add ANB-14)
+eq "Fixes ANB-140 does not link ANB-14" \
+  'exit 0|"Fixes ANB-140, ANB-143\n\nFixes ANB-14\n"|ANB-14|"Fixes ANB-140, ANB-143\n"' "$(links 'Fixes ANB-140, ANB-143\n')"
+# Commits made outside keel ship, as an earlier run of a project build leaves
+# them: their headlines count only when an id starts them.
+git -C "$SR" commit -q --allow-empty -m "ANB-150 Add the import" && git -C "$SR" commit -q --allow-empty -m "Note ANB-151 in the docs"
+git -C "$SR" commit -q --allow-empty -m "ANB-150 Test the import"
+eq "an id starting earlier commits' headlines on the branch is added once, one mentioned later in a headline is not" \
+  'exit 0|"Fixes ANB-140, ANB-143 and ANB-14\n\nFixes ANB-150\n"|ANB-150|"Fixes ANB-140, ANB-143 and ANB-14\n"' "$(links 'Fixes ANB-140, ANB-143 and ANB-14\n')"
+# A push to the branch once its PR is open: gh pr view answers with the PR.
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop"}]' >"$T/ship-prs.json"
+unlinked() { # unlinked <file>: pushes a change to it, printing the exit, result and unlinked fact
+  echo "$1" >"$SR/$1" && printf 'Add %s\n\nWhy.\n' "$1" >"$T/ship-msg-$1"
+  res=$(ks_ push --files "$1" --message "$T/ship-msg-$1" --skip-verify trial)
+  echo "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" '.unlinked // "none" | tostring')"
+}
+jq -n '{state: "OPEN", baseRefName: "develop", body: "Fixes ANB-140, ANB-14\n\nPart of ANB-150"}' >"$T/ship-pr-view.json"
+eq "a push to a branch whose open PR does not link every issue lists the rest under unlinked" \
+  'exit 0|pushed|["ANB-143"]' "$(unlinked k.txt)"
+jq '.state = "MERGED"' "$T/ship-pr-view.json" >"$T/ship-pr-view.tmp" && mv "$T/ship-pr-view.tmp" "$T/ship-pr-view.json"
+eq "but not when the branch's PR is no longer open" 'exit 0|pushed|none' "$(unlinked l.txt)"
+rm "$T/ship-pr-view.json"
+eq "and a gh that cannot read the PR adds nothing and leaves the push's exit alone" 'exit 0|pushed|none' "$(unlinked m.txt)"
+(cd "$SR" && "$K" run stop "done" >/dev/null)
+echo '[]' >"$T/ship-prs.json"
+eq "outside a run, pr still adds the ids starting the branch's headlines, but not the branch's own" \
+  'exit 0|"The body.\n\nFixes ANB-150\n"|ANB-150|"The body.\n"' "$(links 'The body.\n')"
 acme_config
 rm -f "$T/stubs/gh"
 
