@@ -931,6 +931,8 @@ said() { sed '$d' <<<"$1" | jq -r "$2"; }
 res=$(begin)
 eq "with no ID it takes the branch name's, and goes on from Backlog past a blocker that is done" \
   "exit 0|go|ANB-12|x/anb-12-foo|Backlog" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .id, .branchName, .state] | join("|")')"
+eq "it names a feature's branch feature/ and Linear's branch name without its user prefix, though the description mentions the bug template's heading" \
+  "feature/anb-12-foo" "$(said "$res" .branch)"
 res=$(begin ANB-60)
 eq "an issue In Review exits 2 with stop" "exit 2|stop|ANB-60 is In Review" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
 res=$(begin ANB-61)
@@ -939,10 +941,12 @@ eq "an open blocker from another project exits 2 with ask, naming it" "exit 2|as
 res=$(begin ANB-63)
 eq "from In Progress, one from the same project with a commit on this branch counts as cleared" "exit 0|go|In Progress|true" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .state, (.blockers[0].cleared | tostring)] | join("|")')"
+eq "an issue filed from the bug template, with a Symptom heading, is built on fix/" "fix/anb-63-foo" "$(said "$res" .branch)"
 eq "and the call is logged" '["issue begin",["begin","ANB-63"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
 res=$(begin ANB-65)
 eq "but one from the same project with no commit on this branch is still open" "exit 2|ask|ANB-65 is blocked by ANB-66, still open" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
+eq "one labelled Chore among others is built on chore/" "chore/anb-65-foo" "$(said "$res" .branch)"
 res=$(begin ANB-64)
 eq "a state that is neither go nor stop exits 2 with ask" "exit 2|ask" "$(tail -1 <<<"$res")|$(said "$res" .result)"
 git -C "$IB" switch -q -c no-issue-here

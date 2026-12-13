@@ -39,6 +39,15 @@ BEGIN_ISSUES = {
     "ANB-64": ("Triage", []),
     "ANB-65": ("Todo", [("ANB-66", "Todo", "unstarted", "keel")]),
 }
+# A begin issue's description and labels, which name its branch's type; any
+# other is ("", []). ANB-12 is a feature that only mentions the bug template's
+# heading, ANB-63 was filed from the bug template, with no label to tell it by,
+# and ANB-65 is a chore.
+BEGIN_KINDS = {
+    "ANB-12": ("Tell a bug by its `## Symptom` heading.", ["Docs"]),
+    "ANB-63": ("## Symptom\n\nThe cart empties.\n\n## Repro\n\n1. Add an item.", []),
+    "ANB-65": ("## Why\n\nTidy up.", ["Docs", "Chore"]),
+}
 # Each issue's state now, for update --only-from; any other issue is in Backlog.
 STATE_NOW = {"ANB-70": "In Progress"}
 
@@ -48,11 +57,18 @@ def answer(query, variables):
         if variables["id"] not in BEGIN_ISSUES:
             return None
         state, blockers = BEGIN_ISSUES[variables["id"]]
-        return {"issue": {"identifier": variables["id"], "branchName": "x/" + variables["id"].lower() + "-foo",
-                          "state": {"name": state}, "project": {"name": "keel"},
-                          "inverseRelations": {"nodes": [{"type": "blocks", "issue": {
-                              "identifier": i, "state": {"name": n, "type": t}, "project": {"name": p}}}
-                              for i, n, t, p in blockers]}}}
+        description, labels = BEGIN_KINDS.get(variables["id"], ("", []))
+        issue = {"identifier": variables["id"], "branchName": "x/" + variables["id"].lower() + "-foo",
+                 "state": {"name": state}, "project": {"name": "keel"},
+                 "inverseRelations": {"nodes": [{"type": "blocks", "issue": {
+                     "identifier": i, "state": {"name": n, "type": t}, "project": {"name": p}}}
+                     for i, n, t, p in blockers]}}
+        # Like Linear, only the fields the query asks for.
+        if "description" in query:
+            issue["description"] = description
+        if "labels" in query:
+            issue["labels"] = {"nodes": [{"name": n} for n in labels]}
+        return {"issue": issue}
     if "issueCreate" in query:
         return {"issueCreate": {"issue": {"id": "uuid-ANB-99", "identifier": "ANB-99", "url": "https://linear.test/ANB-99"}}}
     if "issueUpdate" in query:

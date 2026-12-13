@@ -10,7 +10,7 @@ When the conversation already holds a step's output for this issue, start after 
 
 1. Resolve the ID and check its state with `keel issue begin [ID]`, passing the argument when there is one; never guess or search for an ID it could not find.
 2. Act on its result: go on at `go`, stop at `stop`, and at `ask` put its reason to the user; when it exits 1, as when Linear is unreachable, say so and go on from what the user gave you about the issue, asking only when that is nothing.
-3. Open its tree with `EnterWorktree name=<branchName>`, unless the session is already in a tree on that branch, and name the session `ABC-123 short slug`.
+3. Open its tree with `EnterWorktree name=<branch>`, unless the session is already in a tree on that branch, and name the session `ABC-123 short slug`.
 4. Audit it with `/keel-audit-issue` and stop for the answers to its open decisions **(stop)**.
 5. Mock up a UI change with `/keel-mockup` and stop for approval of the design **(stop)**; skip it when the issue changes no UI.
 

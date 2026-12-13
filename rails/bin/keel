@@ -756,7 +756,7 @@ issue_cmd() { # issue begin [ID]
   target=$(linear_target "$PWD") || exit 1
   LINEAR_ENV=${target#* }
   issue=$(gql 'query IssueBegin($id: String!) { issue(id: $id) {
-      identifier branchName state { name } project { name }
+      identifier branchName description labels { nodes { name } } state { name } project { name }
       inverseRelations { nodes { type issue { identifier state { name type } project { name } } } } } }' --arg id "$id" | jq -c .issue)
   [[ "$issue" != null ]] || die "Linear has no issue $id"
   state=$(jq -r .state.name <<<"$issue")
@@ -767,7 +767,14 @@ issue_cmd() { # issue begin [ID]
   ref=""
   if [[ -n "$base" ]] && git rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then ref="origin/$base"; fi
   cleared=$([[ -z "$ref" ]] || git log --format=%s "$ref..HEAD" | { grep -oE '^[A-Z]+-[0-9]+' || true; } | sort -u | jq -Rsc 'split("\n")[:-1]')
-  ISSUE_FACTS=$(jq -c --arg p "$project" --argjson cleared "${cleared:-[]}" '{id: .identifier, branchName, state: .state.name,
+  # The branch is <type>/<Linear's branchName without its user prefix>: fix for
+  # an issue filed from the bug template, which /keel-pickup tells by its
+  # Symptom heading, chore for one labelled Chore, else feature.
+  ISSUE_FACTS=$(jq -c --arg p "$project" --argjson cleared "${cleared:-[]}" '{id: .identifier,
+    branch: ((if (.description // "" | split("\n") | any(test("^## Symptom\\s*$"))) then "fix"
+      elif any((.labels.nodes // [])[]; .name | ascii_downcase == "chore") then "chore" else "feature" end)
+      + "/" + (.branchName | sub("^[^/]*/"; ""))),
+    branchName, state: .state.name,
     blockers: [.inverseRelations.nodes[] | select(.type == "blocks" and (.issue.state.type | IN("completed", "canceled") | not))
       | .issue | {id: .identifier, state: .state.name,
         cleared: ((.project.name // "") == $p and $p != "" and (.identifier | IN($cleared[])))}]}' <<<"$issue")
