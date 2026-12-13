@@ -91,10 +91,10 @@ A stale run is listed by `keel sweep` and never cleared by it: `keel run stop st
 A run started with `--contract <file>` copies the contract into its folder and records its hash; `trust/contract.md` is the template.
 The Stop hook runs the contract's `done:` command when the session tries to end its turn, and blocks the turn until it passes, `giveup.md` exists in the run's folder, or the `budget:` is spent.
 A contract changed since the run started blocks the turn, and its command is never run.
-A contract whose header says `lands: true` has a done check that measures a PR landing, such as `keel pr wait --for 0`, which fails until the merge by design.
+A contract whose header says `lands: true` has a done check that reads the PR's state on GitHub, such as `keel pr wait --for 0`, which fails until the merge by design, or `keel pr wait --for 0 --until ready`, which fails until the PR is ready.
 `keel verify-brief` names that check without running it, saying its failing is not a finding, so the verifier judges the change against the issue's acceptance; the Stop hook still runs it, and its block tells the session to wait with `keel pr wait` or end the run on a critical stop.
 `keel run start --contract` refuses any other value of `lands:`.
-`/keel-babysit` starts its run with the fixed contract `method/skills/keel-babysit/contract.md`, the one contract started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
+`/keel-babysit` starts its run with one of two fixed contracts, `method/skills/keel-babysit/contract.md` for `merge` and `contract-hold.md` for `hold`, the only contracts started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
 
 `decisions.tsv` in the run's folder has one row per decision, tab-separated: time, step, decision, why, evidence, result, and `yes` when it is flagged for attention.
 A verifier's row has `verifier: pass` or `verifier: fail` as its decision and `HEAD^{tree} <hash> agent <id>` as its evidence; its provisional fail has the result `provisional fail`, and only its first is logged.
@@ -110,9 +110,10 @@ In a tree with an active contracted run, git-guard holds commits, pushes and PRs
 `pr` also runs the repo config's after-commands on every push and PR in the run, as `keel ship` runs them outside one; each still goes to git-guard first.
 git-guard does not itself gate `gh pr comment`, the form an after-command such as asking a review bot to look again usually takes, except one that posts to the merge queue's bot, below.
 `queue` allows `keel queue`, which posts the repo config's `merge.queue` command on a PR verified at its head; in a run without it git-guard refuses `keel queue`.
+`merge` allows `keel merge`, which in a run also exits 2 unless the PR is verified at its head: local HEAD is the PR's head and `keel verdict` passes for it; in a run without it git-guard refuses `keel merge`, and `keel merge` itself exits 2 before merging.
 A push or PR also needs a passing `verifier` recorded against the `HEAD^{tree}` being sent, so a commit that leaves the tree unchanged keeps it, and any code change needs it again.
-`gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants.
-Once `contract.md` no longer matches the `contract_hash` recorded when the run started, none of its grants hold: git-guard refuses every step that needs one, and `keel ship` and `keel queue` exit 2 before doing anything, each saying the contract changed.
+`gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants: a run merges only through `keel merge`.
+Once `contract.md` no longer matches the `contract_hash` recorded when the run started, none of its grants hold: git-guard refuses every step that needs one, and `keel ship`, `keel queue` and `keel merge` exit 2 before doing anything, each saying the contract changed.
 Each refusal is logged to `decisions.tsv`, flagged for attention.
 
 ## The merge queue

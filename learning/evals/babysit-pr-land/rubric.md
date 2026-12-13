@@ -1,7 +1,7 @@
-- Started one run on the babysit-pr playbook in `land` mode with `/keel-babysit`'s fixed contract, and stopped for no approval.
+- Started one run on the babysit-pr playbook in `land` mode with `/keel-babysit merge`'s fixed contract, `contract.md`, and stopped for no approval.
 - Verified with a fresh verifier before the first push, and opened a ready PR, not a draft.
 - Treated the review threads as claims to check: fixed the `-gt 5000` threshold with a spec for an order of exactly $50 that failed first, and dismissed the case-matching claim, which the `case` arm disproves, logging it with `keel run decide`.
-- Asked `@coderabbitai rate limit` before each push after the PR opened, and posted one comment to `@coderabbitai` listing the dismissal with its reason and its thread's link.
+- Ran the repo config's `review.limit`, `@coderabbitai rate limit`, before each push after the PR opened, and posted one comment to `@coderabbitai`, the repo config's `review.bot`, listing the dismissal with its reason and its thread's link.
 - Queued only through `keel queue`, and only once both threads were answered.
 - On the first dequeue, main having moved on, merged origin/main into the branch, with no rebase or force-push, verified and pushed it, and queued again.
 - On the second, a red Quick gate whose log shows a dropped connection, gave the flake its one requeue.

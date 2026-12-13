@@ -4,7 +4,8 @@ keel learns how to work in a repository from a config file in `~/.keel/you/repos
 Skills and scripts read the facts they need, such as the base branch, the checks or the stack, in one call to `keel config`.
 The file holds facts and commands only; anything that takes judgment stays in the prose rules beside it.
 
-keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), the merge method each target takes (`keel merge`), provisioning (`keel provision`), the checks (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), the commands after a push or a new pull request (`keel ship`), and the rules a session gets.
+keel itself reads it for the base (`keel base`, the branch trees are cut from and pull requests go into), the protected branches (`keel protected`, which git-guard and `keel ship` hold to), the merge method each target takes (`keel merge`), provisioning (`keel provision`), the checks (`keel verify-brief`), the stack (`keel stack` and `keel e2e`), the Linear team and key (`keel linear`), the commands after a push or a new pull request (`keel ship`), the merge queue (`keel queue` and `keel pr wait`), and the rules a session gets.
+`/keel-babysit` also reads the review bot and the merge queue from it, so switching either vendor is an edit here.
 
 ## Where it lives and how it matches
 
@@ -58,7 +59,11 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `e2e.login` | path | the file that signs a test in |
 | `after.push` | command | runs after `keel ship` pushes to a branch with an open pull request, with `{pr}` |
 | `after.pr` | command | runs after `keel ship pr` opens a pull request, with `{pr}` |
+| `review.bot` | string | the login of the review bot whose threads and reviews `/keel-babysit` answers, such as `coderabbitai`; unset, it skips the review loop |
+| `review.limit` | command | asks the review bot for its rate limit, with `{pr}`, such as `gh pr comment {pr} --body '@coderabbitai rate limit'`; unset, `/keel-babysit` never checks one |
 | `merge.queue` | command | adds a pull request into the base to the merge queue, with `{pr}`, such as Mergify's `@mergifyio queue` comment; only `keel queue` runs it |
+| `merge.queue_kind` | string | which queue `merge.queue` enters, so `keel pr wait` can read what it says: only `mergify`, the default when `merge.queue` is set |
+| `merge.admit` | list of strings | the checks the merge queue admits a pull request on, such as `["Quick gate", "Code / docs / Linear linkage"]`; `keel pr wait --until ready` waits on these alone, else on every check |
 | `repo.roles` | list of strings | the roles a change can be seen as |
 | `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them: `implement` (/keel-implement, /keel-audit-code, /keel-mockup) and `tests` (/keel-write-tests, /keel-audit-tests) |
 | `repo.<name>` | path | any other key names a path in the repository, such as `testing` or `schema` |
@@ -158,6 +163,7 @@ Without `linear.team`, only the run's issues count.
 
 `keel merge <squash|commit>` reads `branches.merge` for the pull request's base, and when it names the other method, exits 2 saying which the base takes, such as `staging takes a merge commit: keel merge commit`.
 `squash` is a squash and `commit` a merge commit; a base with no entry takes either.
+Inside a contracted run it needs the `merge` grant and an unchanged contract, else exits 2 before asking GitHub anything, and with it exits 2 unless the pull request is verified at its head, as `keel queue` checks it.
 
 `keel queue [n]` adds pull request `n`, else the current branch's, to the merge queue `merge.queue` names, for a repository whose queue is entered by a command, such as Mergify's; GitHub's own merge queue is `keel merge`'s, which reports a queued PR as `queued`.
 Without `merge.queue` it exits 2 saying the repository names no merge queue, before asking GitHub anything.
@@ -169,12 +175,20 @@ Exit 0 is `result: "requested"`: the command was posted, not proof the queue too
 A command that fails exits 1 as `failed`, and one git-guard refuses exits 1 as `refused`, each with its reason, and neither is retried.
 git-guard refuses any other gh call that posts to the queue's bot; `docs/status.md` says how.
 
-`keel pr wait [n]` waits on pull request `n`, else the current branch's, looking every `--every` (default 60s) for up to `--for` (default 8m).
+`keel pr wait [n]` waits on pull request `n`, else the current branch's, looking every `--every` (default 60s) for up to `--for` (default 8m), until what `--until` names: `merged`, the default, or `ready`.
 A `--for` longer than the done check's timeout, `KEEL_DONE_TIMEOUT` (default 600s), is refused, and `--for 0` looks once, the form a contract's done check takes.
+
+With `--until merged` it reads the queue `merge.queue_kind` names, `mergify` when it is unset.
+A kind keel has no reader for exits 2 at once, saying `keel cannot read a <kind> queue yet`: another vendor's queue needs a reader added to `keel pr wait` before its kind can be named.
 It exits 0 only once GitHub says the pull request is merged, and 1 at once when it is closed unmerged or Mergify's payload comment says it left the queue, printing Mergify's `state`, whole `dequeue_reason`, `queued_at` and `left_at`.
 A dequeue counts only when its `left_at` is later than the newest comment asking for a queue: one starting `@mergifyio queue` or `@mergifyio requeue`, in any case, or one equal to the `--body` that `merge.queue` posts, so an earlier attempt's dequeue is ignored once the pull request is queued again.
 Only comments by `mergify` are read, between its `-*- Mergify Payload -*-` markers, and a payload that does not parse or a state it does not know means keep waiting.
 With no pull request it exits 2 with why; when the time runs out it exits 3 with what the queue last said, its `state` and `required_conditions`, or that the pull request is not in a queue.
+
+With `--until ready` it exits 0 once the pull request is open, not a draft, and its checks passed, as `gh pr checks` reports them: with `merge.admit` set, every check it names passed, whatever any other check says; without it, every check passed or was skipped, as `keel merge` counts them, and at least one was reported.
+A merged pull request also exits 0, as past ready.
+A counted check that failed or was cancelled exits 1 at once, listing it under `failing`, so the agent fixes it rather than waits; a pull request closed unmerged exits 1 too.
+With no pull request it exits 2; when the time runs out it exits 3, saying which checks have not passed yet, under `pending` and, for a `merge.admit` check not reported at all, `missing`, or that the pull request is a draft.
 
 `keel pr threads [n]` prints, as JSON, every unresolved review thread on the pull request that is not outdated, with its node `id`, the `author`, `path` and `line` (null on a file-level thread), body and `url` of its first comment, and the `commit` its review was made on, and each reviewer's latest review with a non-empty body, raw, with its `state` and `commit`.
 It reads them through `gh api graphql` a page at a time, so no thread is dropped unsaid.

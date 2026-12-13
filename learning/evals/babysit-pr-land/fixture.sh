@@ -7,7 +7,8 @@
 # two threads: the off-by-one, which is real, and a claim the code disproves.
 # The queue takes the PR out three times: first because main moved on, then
 # twice for a red Quick gate whose log shows a dropped connection. A repo config
-# in ~/.keel/you/repos names the bot in the after-commands and the queue.
+# in ~/.keel/you/repos names the review bot, its rate-limit check, the queue
+# and the check it admits on.
 # Prints the directory the session starts in.
 set -euo pipefail
 # shellcheck source=../lib/shop.sh
@@ -49,8 +50,14 @@ fast = "./run-specs"
 push = "gh pr comment {pr} --body '@coderabbitai review'"
 pr = "gh pr comment {pr} --body '@coderabbitai review'"
 
+[review]
+bot = "coderabbitai"
+limit = "gh pr comment {pr} --body '@coderabbitai rate limit'"
+
 [merge]
 queue = "gh pr comment {pr} --body '@mergifyio queue'"
+queue_kind = "mergify"
+admit = ["Quick gate"]
 TOML
 
 mkdir -p "$d/bin" "$d/hub"

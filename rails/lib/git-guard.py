@@ -169,10 +169,12 @@ def deny(reason):
 
 
 # Grants. In a tree with an active contracted run, the run's contract says
-# what may leave the machine: `commit`, `push`, `draft-pr` or `pr`, and `queue`,
-# each in one narrow form, and a push or PR only once a passing verifier is
-# recorded against the tree being sent. `pr` also allows a PR that is not a
-# draft, and `queue` allows `keel queue`. A contract that no longer matches the
+# what may leave the machine: `commit`, `push`, `draft-pr` or `pr`, `queue`
+# and `merge`, each in one narrow form, and a push or PR only once a passing
+# verifier is recorded against the tree being sent. `pr` also allows a PR that
+# is not a draft, `queue` allows `keel queue`, and `merge` allows `keel merge`,
+# which checks the PR is verified at its head; `gh pr merge` is refused in
+# every run. A contract that no longer matches the
 # hash recorded when the run started grants nothing, so an edit cannot widen it.
 # Outside a run nothing here applies.
 #
@@ -340,7 +342,8 @@ def check_gh(keel, run, directory, words, text):
         return None
     sub, args = gh_pr(words)
     if sub in ALWAYS_REFUSED_PR:
-        return run_refusal(keel, run, text, f"`gh pr {sub}` is never done inside a run, whatever the grants; landing a PR is the user's")
+        why = "a run merges only through `keel merge`, under the `merge` grant" if sub == "merge" else "landing a PR is the user's"
+        return run_refusal(keel, run, text, f"`gh pr {sub}` is never done inside a run, whatever the grants; {why}")
     if sub == "review" and any(a in ("--approve", "-a") for a in args):
         return run_refusal(keel, run, text, "a run never approves a PR")
     if sub == "edit" and flag_value(args, "--base", "-B"):
@@ -449,8 +452,8 @@ def check_run(keel, cwd, commands, protected_branches):
                 return refusal
         elif os.path.basename(words[0]) == "keel" and words[1:2] == ["merge"]:
             run = contract_run(directory) or run_here
-            if run is not None:
-                return run_refusal(keel, run, text, "`keel merge` is never done inside a run, whatever the grants; landing a PR is the user's")
+            if run is not None and "merge" not in run["grants"]:
+                return run_refusal(keel, run, text, ungranted(run, "`merge`"))
         elif os.path.basename(words[0]) == "keel" and words[1:2] == ["queue"]:
             run = contract_run(directory) or run_here
             if run is not None and "queue" not in run["grants"]:
