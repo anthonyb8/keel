@@ -1200,7 +1200,7 @@ run_holding() {
 }
 
 run_start() {
-  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" playbook_hash="" book="" lines stages=""
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" out playbook_hash="" book="" lines stages=""
   while (($#)); do
     case "$1" in
     --playbook) playbook="${2:-}" && shift 2 ;;
@@ -1249,7 +1249,9 @@ run_start() {
   # A done check that already passes would let the run end before any work.
   if [[ -n "$contract" ]]; then
     done_cmd=$(contract_check "$contract") || exit 1
-    if [[ "$(run_done_check "$tree" "$done_cmd" | head -1)" == 0 && "$allow_passing" == 0 ]]; then
+    # Read it whole first: a pipe into head would close early on run_done_check's output.
+    out=$(run_done_check "$tree" "$done_cmd")
+    if [[ "$(head -1 <<<"$out")" == 0 && "$allow_passing" == 0 ]]; then
       die "the contract's done check already passes, so it cannot tell when the work is done; make it fail today, or pass --allow-passing"
     fi
   fi

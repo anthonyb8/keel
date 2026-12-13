@@ -1909,6 +1909,11 @@ asks "in a run without the merge grant, keel merge exits 2 before asking GitHub 
 sed -i 's/^grants: .*/grants: commit, merge/' "$(cd "$MR" && "$K" run dir)/contract.md"
 asks "once the contract is edited to grant merge, it exits 2 saying it changed" "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" squash 12
 (cd "$MR" && "$K" run stop stopped >/dev/null)
+# CI ignores SIGPIPE, so a reader closing early makes a writer print an error rather than die quietly.
+printf 'goal: g\ndone: for i in $(seq 40); do printf %%010000d 0; echo; done; exit 1\ngrants: commit\n\nNotes.\n' >"$T/loud-contract.md"
+err=$(cd "$MR" && bash -c 'trap "" PIPE; exec "$@"' _ "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/loud-contract.md" 2>&1 >/dev/null)
+eq "a done check with long output starts a run with nothing on stderr, SIGPIPE ignored" "0|" "$?|$err"
+(cd "$MR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: commit, merge\n\nNotes.\n' >"$T/merge-contract.md"
 err=$(cd "$MR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/merge-contract.md" 2>&1 >/dev/null)
 eq "a contract granting merge starts a run" "0|" "$?|$err"
