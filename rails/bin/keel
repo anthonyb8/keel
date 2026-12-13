@@ -73,6 +73,15 @@
 #   keel queue [n]            add PR n, else the current branch's, to the merge queue the repo
 #                             config's merge.queue names, once it is open, ready, into the base and
 #                             verified at its head, which local HEAD must be; else exit 2 and why
+#   keel pr wait [n] [--for <duration>] [--every <duration>]
+#                             wait on PR n, else the current branch's, looking every --every (default
+#                             60s) for up to --for (default 8m, at most the done check's 10m): exit 0
+#                             once GitHub says merged; 1 at once when it closes unmerged or Mergify's
+#                             payload says it left the queue since the last ask to queue it, with
+#                             Mergify's reason; 2 with no PR; 3 when the time runs out, with what the
+#                             queue last said; --for 0 looks once, as a contract's done check
+#   keel pr threads [n]       PR n's, else the current branch's, unresolved review threads that are
+#                             not outdated, and each reviewer's latest review with a body, as JSON
 #   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
 #                             print its path; a tree already holding it moves to the PR's current head;
 #                             a PR from a fork exits 2
@@ -2400,6 +2409,182 @@ queue_pr() { # queue_pr [PR number]
   jq -n --argjson f "$MERGE_FACTS" '{result: "requested"} + $f'
 }
 
+# keel pr wait watches a PR until it settles. The skill that lands a branch
+# waits with it in a Bash call of its own; a contract's done check runs it with
+# --for 0, which looks once, since the verifier, `keel run start` and the Stop
+# hook all run the done check and none of them should sleep. Only GitHub's
+# MERGED is a merge. Mergify's word comes from the payload block it keeps in its
+# status comments, which is not a public contract, so a block that does not
+# parse or a state it does not know means keep waiting. Mergify edits a status
+# comment in place, so the last comment holding a block is its latest word.
+PR_WAIT_FOR=480
+PR_WAIT_EVERY=60
+
+# One poll's reading of `gh pr view --json number,url,state,comments`, with $qb
+# the body the repo config's merge.queue posts: merged, closed, dequeued, or
+# waiting with what the queue last said. A dequeue counts only when it left
+# after the newest ask for a queue, so an earlier attempt's payload does not
+# read as a second dequeue once the PR is queued again.
+PR_WAIT_JQ='
+def epoch: [try (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<f>[.][0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+  | (.d + "Z" | fromdateiso8601) + ("0" + (.f // "") | tonumber)
+    - (if .z == "Z" then 0 else (if .z[0:1] == "-" then -1 else 1 end) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end))] | .[0];
+(.comments // []) as $cs
+| ([$cs[] | select(.author.login == "mergify" or .author.login == "mergify[bot]") | .body
+    | capture("-\\*- Mergify Payload -\\*-(?<j>[\\s\\S]*?)-\\*- Mergify Payload End -\\*-").j
+    | (try fromjson catch null) | select(type == "object")] | last) as $p
+| ([$cs[] | select((.body | test("^\\s*@mergifyio\\s+(re)?queue\\b"; "i")) or ($qb != "" and (.body | gsub("^\\s+|\\s+$"; "")) == $qb))
+    | .createdAt | epoch | select(. != null)] | max) as $asked
+| ($p.left_at | if type == "string" then epoch else null end) as $left
+| ($p.state == "dequeued" and $asked != null and ($left == null or $left <= $asked)) as $stale
+| {pr: {number, url, state}}
+  + if .state == "MERGED" then {result: "merged"}
+    elif .state == "CLOSED" then {result: "closed", reason: "the PR was closed without being merged"}
+    elif $p.state == "dequeued" and $left != null and ($stale | not) then
+      {result: "dequeued", reason: ("Mergify took the PR out of the queue: " + (($p.dequeue_reason | if type == "object" then .message // .label elif type == "string" then . else null end) // "it gave no reason")),
+       state: $p.state, dequeue_reason: $p.dequeue_reason, queued_at: $p.queued_at, left_at: $p.left_at}
+    elif $p != null and ($stale | not) then
+      {result: "waiting", reason: "the PR is still in the queue", state: $p.state, required_conditions: $p.required_conditions}
+    elif $asked != null then {result: "waiting", reason: "a queue was asked for and Mergify has not reported on it yet"}
+    else {result: "waiting", reason: "the PR is open but not in a queue"} end'
+
+pr_result() { # pr_result <exit code> <json>: prints the result and exits with the code
+  EVENT_REASON=$(jq -r '.reason // ""' <<<"$2")
+  echo "$2"
+  exit "$1"
+}
+
+# The --body the repo config's merge.queue command posts, such as
+# `@mergifyio queue` from `gh pr comment {pr} --body '@mergifyio queue'`, or
+# nothing when it posts none keel can read.
+pr_queue_body() { # pr_queue_body <command>
+  python3 -I -c '
+import shlex, sys
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError:
+    sys.exit(0)
+for i, w in enumerate(words):
+    if w in ("--body", "-b") and i + 1 < len(words):
+        print(words[i + 1].strip())
+        break
+    if w.startswith("--body="):
+        print(w[len("--body="):].strip())
+        break
+' "$1"
+}
+
+pr_wait() { # pr_wait [PR number] [--for <duration>] [--every <duration>]
+  local usage="usage: keel pr wait [PR number] [--for <duration>] [--every <duration>]"
+  local n="" for=$PR_WAIT_FOR every=$PR_WAIT_EVERY limit=${KEEL_DONE_TIMEOUT:-600} s tree cmd body="" pr out verdict deadline left
+  local fields=number,url,state,comments
+  while (($#)); do
+    case "$1" in
+    --for | --every)
+      [[ $# -ge 2 ]] || die "$usage"
+      if [[ "$2" == 0 ]]; then s=0; else s=$(budget_seconds "$2") || die "$1 $2 is not a duration such as 8m, 90s or 0"; fi
+      if [[ "$1" == --for ]]; then for=$s; else every=$s; fi
+      shift 2
+      ;;
+    *)
+      [[ -z "$n" && "$1" =~ ^[0-9]+$ ]] || die "$usage"
+      n=$1
+      shift
+      ;;
+    esac
+  done
+  ((for <= limit)) || die "--for ${for}s is longer than the done check's ${limit}s timeout"
+  ((every >= 1)) || die "--every must be at least 1s"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  cmd=$(config_get merge.queue "$tree") || die "keel cannot read the merge queue: \`keel config\` says why"
+  [[ -z "$cmd" ]] || body=$(pr_queue_body "$cmd")
+
+  if [[ -n "$n" ]]; then
+    pr=$(gh pr view "$n" --json "$fields" 2>&1) ||
+      pr_result 2 "$(jq -nc --arg r "gh could not read PR #$n: $pr" '{result: "ask", reason: $r}')"
+  else
+    pr=$(gh pr view --json "$fields" 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+    n=$(jq -r .number <<<"$pr")
+  fi
+  deadline=$(($(date +%s) + for))
+  while :; do
+    verdict=$(jq -c --arg qb "$body" "$PR_WAIT_JQ" <<<"$pr") || die "keel could not read gh's answer for PR #$n"
+    case "$(jq -r .result <<<"$verdict")" in
+    merged) pr_result 0 "$verdict" ;;
+    closed | dequeued) pr_result 1 "$verdict" ;;
+    esac
+    left=$((deadline - $(date +%s)))
+    ((left > 0)) || break
+    sleep $((left < every ? left : every))
+    # A read that fails mid-wait, such as on a network blip, keeps the last
+    # answer and is tried again at the next poll.
+    if out=$(gh pr view "$n" --json "$fields" 2>/dev/null); then pr=$out; fi
+  done
+  pr_result 3 "$(jq -c --argjson w "$for" '.result = "timeout" | .waited = $w' <<<"$verdict")"
+}
+
+# keel pr threads reads what reviewers left open on a PR, which only GraphQL
+# says, through `gh api graphql` with fixed queries: every thread GitHub holds,
+# a page at a time, so none is dropped unsaid.
+PR_THREADS_QUERY='query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id isResolved isOutdated path line
+        comments(first: 1) { nodes { author { login } body url pullRequestReview { commit { oid } } } } }
+    } } } }'
+PR_REVIEWS_QUERY='query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviews(last: 100, before: $before) {
+      pageInfo { hasPreviousPage startCursor }
+      nodes { author { login } body state submittedAt url commit { oid } }
+    } } } }'
+
+# Every node of one connection of PR n, oldest first, a page at a time:
+# threads forward from the first, reviews back from the last.
+pr_pages() { # pr_pages <threads|reviews> <PR number>
+  local n="$2" query field more cursor_var cursor_field cursor="" page nodes='[]' args
+  if [[ "$1" == threads ]]; then
+    query=$PR_THREADS_QUERY field=reviewThreads more=hasNextPage cursor_var=after cursor_field=endCursor
+  else
+    query=$PR_REVIEWS_QUERY field=reviews more=hasPreviousPage cursor_var=before cursor_field=startCursor
+  fi
+  while :; do
+    args=(api graphql -F 'owner={owner}' -F 'name={repo}' -F "number=$n" -f "query=$query")
+    [[ -z "$cursor" ]] || args+=(-f "$cursor_var=$cursor")
+    page=$(gh "${args[@]}" 2>&1) || die "gh could not read PR #$n's $1: $page"
+    jq -e --arg f "$field" '.data.repository.pullRequest[$f].pageInfo' <<<"$page" >/dev/null 2>&1 ||
+      die "gh's answer for PR #$n's $1 holds no page of them: $page"
+    nodes=$(jq -c --arg f "$field" --arg o "$1" --argjson a "$nodes" '.data.repository.pullRequest[$f].nodes as $p
+      | if $o == "threads" then $a + $p else $p + $a end' <<<"$page")
+    [[ "$(jq -r --arg f "$field" --arg m "$more" '.data.repository.pullRequest[$f].pageInfo[$m]' <<<"$page")" == true ]] || break
+    cursor=$(jq -r --arg f "$field" --arg c "$cursor_field" '.data.repository.pullRequest[$f].pageInfo[$c]' <<<"$page")
+  done
+  echo "$nodes"
+}
+
+pr_threads() { # pr_threads [PR number]
+  local n="${1:-}" threads reviews
+  [[ $# -le 1 && (-z "$n" || "$n" =~ ^[0-9]+$) ]] || die "usage: keel pr threads [PR number]"
+  if [[ -z "$n" ]]; then
+    n=$(gh pr view --json number -q .number 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+  fi
+  threads=$(pr_pages threads "$n")
+  reviews=$(pr_pages reviews "$n")
+  # A review with an empty body, such as the wrapper CodeRabbit posts around a
+  # reply in a thread, says nothing of its own, so a reviewer's latest review
+  # is the latest one with a body.
+  jq -n --argjson n "$n" --argjson t "$threads" --argjson r "$reviews" '{
+    pr: $n,
+    threads: [$t[] | select((.isResolved or .isOutdated) | not) | .comments.nodes[0] as $c
+      | {id, author: $c.author.login, path, line, body: $c.body, url: $c.url, commit: $c.pullRequestReview.commit.oid}],
+    reviews: ([$r[] | select((.body // "") | test("\\S"))
+      | {author: .author.login, state, body, commit: .commit.oid, url, submitted_at: .submittedAt}]
+      | group_by(.author) | map(max_by(.submitted_at)))}'
+}
+
 # Someone else's PR is run in a pool tree of its own, never in the user's
 # checkout, and on no local branch: the tree is held as keel:review-<n> and
 # detached on the commit GitHub holds as the PR's head. That commit is fetched
@@ -2607,8 +2792,8 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge queue review reflect stack e2e "
-NEEDS_VERB=" run linear stack ship issue merge review reflect "
+HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge queue pr review reflect stack e2e "
+NEEDS_VERB=" run linear stack ship issue merge pr review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
   event_start "$cmd --help" "$@"
@@ -2647,6 +2832,14 @@ verify-brief)
   ;;
 merge) merge_pr "$@" ;;
 queue) queue_pr "$@" ;;
+pr)
+  event_start "pr${1:+ $1}" "$@"
+  case "${1:-}" in
+  wait) shift && pr_wait "$@" ;;
+  threads) shift && pr_threads "$@" ;;
+  *) die "usage: keel pr wait [n] [--for <duration>] [--every <duration>] | threads [n]" ;;
+  esac
+  ;;
 review)
   event_start "review${1:+ $1}" "$@"
   case "${1:-}" in

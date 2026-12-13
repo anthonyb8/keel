@@ -132,7 +132,7 @@ Either way it first checks that `stack.ports` names a port, so a stack is runnin
 A config keel cannot read fails `keel stack up` and `keel e2e` with its message, never read as no reset or no `e2e.run`; `keel stack release` warns and goes on, so a broken config never stops a tree's return.
 A `stack.reset_when` git cannot match, such as a path outside the tree, fails `keel stack up` too.
 
-## keel ship, keel merge and keel queue
+## keel ship, keel merge, keel queue and keel pr
 
 `keel ship push` and `keel ship pr` run the config's after-commands, so a step such as asking a review bot to look again is never left for the agent to remember.
 
@@ -168,6 +168,16 @@ Its facts carry the PR, the queue's checks as `gh pr checks` reports them, never
 Exit 0 is `result: "requested"`: the command was posted, not proof the queue took the PR.
 A command that fails exits 1 as `failed`, and one git-guard refuses exits 1 as `refused`, each with its reason, and neither is retried.
 git-guard refuses any other gh call that posts to the queue's bot; `docs/status.md` says how.
+
+`keel pr wait [n]` waits on pull request `n`, else the current branch's, looking every `--every` (default 60s) for up to `--for` (default 8m).
+A `--for` longer than the done check's timeout, `KEEL_DONE_TIMEOUT` (default 600s), is refused, and `--for 0` looks once, the form a contract's done check takes.
+It exits 0 only once GitHub says the pull request is merged, and 1 at once when it is closed unmerged or Mergify's payload comment says it left the queue, printing Mergify's `state`, whole `dequeue_reason`, `queued_at` and `left_at`.
+A dequeue counts only when its `left_at` is later than the newest comment asking for a queue: one starting `@mergifyio queue` or `@mergifyio requeue`, in any case, or one equal to the `--body` that `merge.queue` posts, so an earlier attempt's dequeue is ignored once the pull request is queued again.
+Only comments by `mergify` are read, between its `-*- Mergify Payload -*-` markers, and a payload that does not parse or a state it does not know means keep waiting.
+With no pull request it exits 2 with why; when the time runs out it exits 3 with what the queue last said, its `state` and `required_conditions`, or that the pull request is not in a queue.
+
+`keel pr threads [n]` prints, as JSON, every unresolved review thread on the pull request that is not outdated, with its node `id`, the `author`, `path` and `line` (null on a file-level thread), body and `url` of its first comment, and the `commit` its review was made on, and each reviewer's latest review with a non-empty body, raw, with its `state` and `commit`.
+It reads them through `gh api graphql` a page at a time, so no thread is dropped unsaid.
 
 ## keel config
 

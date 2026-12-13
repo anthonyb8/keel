@@ -794,7 +794,7 @@ section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "queue --help" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "queue --help" "pr" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
@@ -2009,6 +2009,159 @@ out=$(jq -n --arg c "gh pr merge 12 --squash" --arg d "$QR" '{tool_input: {comma
 check "keel queue's mark lets a command past the queue rule alone, never the run's others" grep -q "never done inside a run" <<<"$out"
 (cd "$QR" && "$K" run stop stopped >/dev/null)
 acme_config
+rm -f "$T/stubs/gh"
+
+section "pr"
+# keel pr against a gh stub that answers from files under $T/gp and logs every
+# call: pr.json is PR #12 with its comments, and a view at or past the count in
+# merge-at sees it merged, so a merge lands mid-wait. GraphQL pages come from
+# threads-<cursor>.json and reviews.json.
+PRR="$T/work/acme/pr"
+git clone -q "$T/remotes/acme/app" "$PRR"
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+G="$T/gp"
+echo "$*" >>"$G/calls"
+case "$1 $2" in
+"pr view")
+  [[ "$3" == --json && -f "$G/nopr" ]] && { echo "no pull requests found for branch" >&2; exit 1; }
+  echo "$3" >>"$G/views"
+  pr=$(cat "$G/pr.json")
+  [[ -f "$G/merge-at" && $(wc -l <"$G/views") -ge $(cat "$G/merge-at") ]] && pr=$(jq '.state = "MERGED"' <<<"$pr")
+  if [[ "$*" == *" -q "* ]]; then jq -r .number <<<"$pr"; else echo "$pr"; fi ;;
+"api graphql")
+  if [[ "$*" == *reviewThreads* ]]; then
+    c=$(grep -o 'after=[a-z0-9]*' <<<"$*" | cut -d= -f2)
+    # A page asked for twice means the cursor was dropped: fail, never loop.
+    grep -qxF "${c:-first}" "$G/pages" 2>/dev/null && { echo "gh stub: page ${c:-first} asked for twice" >&2; exit 9; }
+    echo "${c:-first}" >>"$G/pages"
+    cat "$G/threads-${c:-first}.json"
+  else cat "$G/reviews.json"; fi ;;
+*) echo "gh stub: unexpected $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/stubs/gh"
+mpayload() { # mpayload <created at> <payload JSON>: a Mergify status comment holding the payload, as Mergify writes it
+  jq -nc --arg c "$1" --arg p "$2" \
+    '{author: {login: "mergify"}, createdAt: $c, body: ("<!---\nDO NOT EDIT\n-*- Mergify Payload -*-\n" + $p + "\n-*- Mergify Payload End -*-\n-->\n\n### Left the queue")}'
+}
+said() { # said <author> <created at> <body>: a plain comment
+  jq -nc --arg a "$1" --arg c "$2" --arg b "$3" '{author: {login: $a}, createdAt: $c, body: $b}'
+}
+preset() { # preset <state> <comment JSON>...: PR #12 in that state with those comments
+  rm -rf "$T/gp" && mkdir -p "$T/gp"
+  local state="$1"
+  shift
+  printf '%s\n' "$@" | jq -sc --arg s "$state" '{number: 12, url: "https://github.test/acme/app/pull/12", state: $s, comments: .}' >"$T/gp/pr.json"
+}
+kp() { # kp [args] -> keel pr's output, then its exit code and the seconds it took on the last line
+  local out code t0=$SECONDS
+  out=$(cd "$PRR" && "$K" pr "$@" 2>&1)
+  code=$?
+  printf '%s\n%s %s\n' "$out" "$code" "$((SECONDS - t0))"
+}
+said_out() { sed '$d' <<<"$1" | jq -r "$2"; }
+exit_of() { tail -1 <<<"$1" | cut -d' ' -f1; }
+took() { tail -1 <<<"$1" | cut -d' ' -f2; }
+quick() { # quick <kp output>: "quick" when it returned well inside the 10s it was given
+  if (($(took "$1") < 5)); then echo quick; else echo "took $(took "$1")s"; fi
+}
+DEQUEUED='{"version": 1, "state": "dequeued", "queue_rule_name": "development", "queued_at": "2026-12-10T16:51:13.056208+00:00", "required_conditions": [], "left_at": "2026-12-10T17:07:20.150762+00:00", "dequeue_reason": {"code": "CHECKS_FAILED", "label": "checks failed", "message": "The merge conditions cannot be satisfied due to failing checks", "checks": ["Edge integration"], "checks_count": 1}}'
+QUEUED='{"version": 1, "state": "queued", "queue_rule_name": "development", "queued_at": "2026-12-10T17:21:00.5+00:00", "required_conditions": ["check-success = CI gate"], "left_at": null}'
+ASKED=$(said dev 2026-12-10T16:50:47Z '@mergifyio queue')
+LEFT=$(mpayload 2026-12-10T16:51:14Z "$DEQUEUED")
+AGAIN=$(said dev 2026-12-10T17:20:12Z '@Mergifyio requeue')
+
+preset MERGED "$ASKED"
+res=$(kp wait 12 --for 0)
+eq "a merged PR exits 0" "0|merged|12" "$(exit_of "$res")|$(said_out "$res" '.result, .pr.number' | paste -sd'|')"
+preset CLOSED "$ASKED"
+res=$(kp wait 12 --for 10s)
+eq "a PR closed unmerged exits 1 at once" "1|closed|quick" "$(exit_of "$res")|$(said_out "$res" .result)|$(quick "$res")"
+preset OPEN "$ASKED" "$LEFT"
+res=$(kp wait 12 --for 10s)
+eq "a dequeue after the last ask to queue exits 1 at once, with Mergify's reason" \
+  "1|quick|Mergify took the PR out of the queue: The merge conditions cannot be satisfied due to failing checks" \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" .reason)"
+eq "printing Mergify's state, whole dequeue reason and times" \
+  "$(jq -c '{state, dequeue_reason, queued_at, left_at}' <<<"$DEQUEUED")" "$(sed '$d' <<<"$res" | jq -c '{state, dequeue_reason, queued_at, left_at}')"
+for odd in '"checks failed"|checks failed' '42|it gave no reason'; do
+  preset OPEN "$ASKED" "$(mpayload 2026-12-10T16:51:14Z "$(jq -c --argjson r "${odd%%|*}" '.dequeue_reason = $r' <<<"$DEQUEUED")")"
+  res=$(kp wait 12 --for 0)
+  eq "a dequeue reason given as ${odd%%|*} still reads as a dequeue" \
+    "1|Mergify took the PR out of the queue: ${odd#*|}" "$(exit_of "$res")|$(said_out "$res" .reason)"
+done
+preset OPEN "$ASKED" "$LEFT" "$AGAIN"
+res=$(kp wait 12 --for 0)
+eq "a dequeue from before a requeue is an earlier attempt's, so it waits" \
+  "3|timeout|a queue was asked for and Mergify has not reported on it yet" "$(exit_of "$res")|$(said_out "$res" '.result, .reason' | paste -sd'|')"
+preset OPEN "$ASKED" "$LEFT" "$AGAIN" "$(mpayload 2026-12-10T17:20:49Z "$QUEUED")"
+res=$(kp wait 12 --for 0)
+eq "--for 0 on a queued PR exits 3 at once, with the queue's state and required conditions" \
+  '3|quick|the PR is still in the queue|queued|["check-success = CI gate"]' \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" '.reason, .state, (.required_conditions | tojson)' | paste -sd'|')"
+acme_config "merge.queue = \"gh pr comment {pr} --body '/queue now'\""
+preset OPEN "$ASKED" "$LEFT" "$(said dev 2026-12-10T17:20:12Z '/queue now')"
+eq "a requeue in the body merge.queue posts counts as an ask too" "3" "$(exit_of "$(kp wait 12 --for 0)")"
+acme_config
+preset OPEN "$(mpayload 2026-12-10T17:30:00Z '{"state": "teleported", "left_at": "2026-12-10T17:32:00Z"}')" \
+  "$(mpayload 2026-12-10T17:31:00Z '{"state": "dequeued", "left_at": ')" "$(said dev 2026-12-10T17:32:00Z "$(jq -r .body <<<"$LEFT")")"
+res=$(kp wait 12 --for 0)
+eq "a payload not from mergify, one that does not parse and an unknown state all mean keep waiting" \
+  "3|the PR is still in the queue|teleported" "$(exit_of "$res")|$(said_out "$res" '.reason, .state' | paste -sd'|')"
+preset OPEN
+res=$(kp wait 12 --for 1s --every 1s)
+eq "an open PR in no queue waits the full time, then exits 3 saying so" "3|the PR is open but not in a queue|1" \
+  "$(exit_of "$res")|$(said_out "$res" .reason)|$(said_out "$res" .waited)"
+check "having taken that time" test "$(took "$res")" -ge 1
+check "and looked again before giving up" test "$(wc -l <"$T/gp/views")" -ge 2
+preset OPEN "$ASKED" "$(mpayload 2026-12-10T16:51:14Z "$QUEUED")"
+echo 2 >"$T/gp/merge-at"
+res=$(kp wait --for 30s --every 1s)
+eq "a merge during the wait exits 0 within one poll, on the current branch's PR" "0|merged|2" \
+  "$(exit_of "$res")|$(said_out "$res" .result)|$(wc -l <"$T/gp/views")"
+check "polling that PR by its number" grep -q '^pr view 12 --json' "$T/gp/calls"
+check "well before the time runs out" test "$(took "$res")" -lt 10
+eq "logging its call" '["pr wait",["wait","--for","30s","--every","1s"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
+preset OPEN
+touch "$T/gp/nopr"
+res=$(kp wait)
+eq "with no number and no PR for the branch, it exits 2 at once with why" "2|no PR for the current branch: name one" "$(exit_of "$res")|$(said_out "$res" .reason)"
+res=$(kp wait 12 --for 11m)
+eq "a --for longer than the done check's timeout is refused" "1|keel: --for 660s is longer than the done check's 600s timeout" "$(exit_of "$res")|$(sed '$d' <<<"$res")"
+
+# Threads over two pages: page one holds a resolved thread and an open one,
+# page two an outdated thread and an open file-level one.
+# CodeRabbit has an older review with a body and a newer empty one.
+thread() { # thread <id> <resolved> <outdated> <path> <line or null> <author> <body> <review commit>
+  jq -nc --arg id "$1" --argjson r "$2" --argjson o "$3" --arg p "$4" --argjson l "$5" --arg a "$6" --arg b "$7" --arg c "$8" \
+    '{id: $id, isResolved: $r, isOutdated: $o, path: $p, line: $l, comments: {nodes: [{author: {login: $a}, body: $b, url: ("https://github.test/c/" + $id), pullRequestReview: {commit: {oid: $c}}}]}}'
+}
+page() { # page <next cursor or ""> <thread JSON>...
+  local next="$1"
+  shift
+  printf '%s\n' "$@" | jq -sc --arg n "$next" '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: ($n != ""), endCursor: (if $n == "" then null else $n end)}, nodes: .}}}}}'
+}
+preset OPEN
+page c1 "$(thread T1 true false lib/a.sh 3 coderabbitai "fixed" c0)" "$(thread T2 false false lib/cart.sh 12 coderabbitai "This caps at 20 cents." c1)" >"$T/gp/threads-first.json"
+page "" "$(thread T3 false true lib/old.sh 5 coderabbitai "moved" c0)" "$(thread T4 false false README.md null dev2 "Say why." c2)" >"$T/gp/threads-c1.json"
+jq -nc '{data: {repository: {pullRequest: {reviews: {pageInfo: {hasPreviousPage: false, startCursor: "r0"}, nodes: [
+  {author: {login: "coderabbitai"}, body: "Actionable comments posted: 4", state: "COMMENTED", submittedAt: "2026-12-10T09:00:00Z", url: "https://github.test/r/0", commit: {oid: "c0"}},
+  {author: {login: "coderabbitai"}, body: "Actionable comments posted: 1", state: "COMMENTED", submittedAt: "2026-12-10T10:00:00Z", url: "https://github.test/r/1", commit: {oid: "c1"}},
+  {author: {login: "dev2"}, body: "Needs a test.", state: "CHANGES_REQUESTED", submittedAt: "2026-12-10T10:30:00Z", url: "https://github.test/r/2", commit: {oid: "c2"}},
+  {author: {login: "coderabbitai"}, body: "", state: "COMMENTED", submittedAt: "2026-12-10T11:00:00Z", url: "https://github.test/r/3", commit: {oid: "c3"}}]}}}}}' >"$T/gp/reviews.json"
+res=$(kp threads 12)
+eq "threads prints only the open threads that are not outdated, from every page, with path, line and the review's commit" \
+  "0|T2 coderabbitai lib/cart.sh:12 c1 This caps at 20 cents.|T4 dev2 README.md:null c2 Say why." \
+  "$(exit_of "$res")|$(said_out "$res" '.threads[] | "\(.id) \(.author) \(.path):\(.line) \(.commit) \(.body)"' | paste -sd'|')"
+eq "and each reviewer's latest review with a body, raw, skipping an empty one" \
+  "coderabbitai COMMENTED c1 Actionable comments posted: 1|dev2 CHANGES_REQUESTED c2 Needs a test." \
+  "$(said_out "$res" '.reviews[] | "\(.author) \(.state) \(.commit) \(.body)"' | paste -sd'|')"
+echo '{"data": {"repository": {"pullRequest": null}}}' >"$T/gp/threads-first.json"
+rm "$T/gp/pages"
+res=$(kp threads)
+eq "an answer with no page of threads fails loudly rather than print none" "1" "$(exit_of "$res")"
+check "saying so" grep -q "holds no page of them" <<<"$res"
 rm -f "$T/stubs/gh"
 
 section "ship"

@@ -1,5 +1,5 @@
 goal: <what is true when the run succeeds, in one sentence>
-done: <a shell command, run from the tree's root, whose exit 0 means done; it must fail today and finish in under 5 minutes>
+done: <a shell command, run from the tree's root, whose exit 0 means done; it must fail today and finish within the done check's 10-minute limit (KEEL_DONE_TIMEOUT)>
 give-up: <when to stop and write up why, such as "the same check fails three times with no new commit">
 budget: <a wall-clock limit such as 4h, after which the Stop hook stops holding the session>
 grants: <what the run may do without asking: none, or any of commit, push, draft-pr, pr, queue>
