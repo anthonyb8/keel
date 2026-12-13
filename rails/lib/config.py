@@ -76,6 +76,7 @@ SECTIONS: dict[str, dict[str, str]] = {
     },
     "e2e": {"run": "command", "dir": "path", "name": "string", "login": "path"},
     "after": {"push": "command", "pr": "command"},
+    "merge": {"queue": "command"},
     # Every [repo] key but these two names a path in the repository.
     "repo": {"roles": "strings", "skills": "skills"},
 }

@@ -74,7 +74,7 @@ The verifier rounds a change took before it passed are counted from it, one per 
 
 Each keel script a step calls appends one line per call to `~/.local/state/keel/events.jsonl`, so what each script settles, and why it hands work back, can be counted.
 Each line is `{at, cmd, args, exit, reason, ms, tree, playbook, step}`: the subcommand and its arguments, the exit code (0 settled, 2 handed to the agent, 1 broke), the exit-2 reason or the error, null on exit 0, how long it took in milliseconds, the tree it ran in, and the playbook and step (the run's `current`) of the tree's active run, null when it has none.
-`keel run`, `linear`, `issue`, `verdict`, `verify-brief`, `stack`, `ship` and `merge` write it, with `cmd` the command and its verb, such as `run step` or `linear get`; each script added later calls the same helper.
+`keel run`, `linear`, `issue`, `verdict`, `verify-brief`, `stack`, `ship`, `merge` and `queue` write it, with `cmd` the command and its verb, such as `run step` or `linear get`; each script added later calls the same helper.
 The step is the run's `current` once the call has finished, so `run step 3 done` records the step after it, and `run stop` records none.
 Hooks and `keel status`, which run on every tool call or are polled, write nothing of their own; a git-guard refusal shows as the `run decide` it records.
 Writing the line never changes the script's own exit code or output.
@@ -102,7 +102,20 @@ In a tree with an active contracted run, git-guard holds commits, pushes and PRs
 `draft-pr` allows only `gh pr create --draft --base <the base>`.
 `pr` allows `gh pr create --base <the base>`, with or without `--draft`, and with both granted `pr` wins.
 `pr` also runs the repo config's after-commands on every push and PR in the run, as `keel ship` runs them outside one; each still goes to git-guard first.
-git-guard does not itself gate `gh pr comment`, the form an after-command such as asking a review bot to look again usually takes.
+git-guard does not itself gate `gh pr comment`, the form an after-command such as asking a review bot to look again usually takes, except one that posts to the merge queue's bot, below.
+`queue` allows `keel queue`, which posts the repo config's `merge.queue` command on a PR verified at its head; in a run without it git-guard refuses `keel queue`.
 A push or PR also needs a passing `verifier` recorded against the `HEAD^{tree}` being sent, so a commit that leaves the tree unchanged keeps it, and any code change needs it again.
 `gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants.
 Each refusal is logged to `decisions.tsv`, flagged for attention.
+
+## The merge queue
+
+`keel queue` is the only way a PR enters the merge queue the repo config's `merge.queue` names, in a run or not.
+git-guard takes the queue's bot from the first `@word` of `merge.queue`, such as `mergifyio` in `gh pr comment {pr} --body '@mergifyio queue'`, and refuses any `gh pr comment`, `gh pr review`, `gh issue comment` or `gh api` call whose body mentions it.
+A mention counts anywhere in the body, in any case, when it is the bot's word or either is a prefix of the other and the shorter has at least 6 characters, so `@Mergify` and `@mergifyio` catch each other while `@me` and `@merge` do not.
+The body is read from `--body` or `-b`, the file `--body-file` or `-F` names, and `gh api`'s `-f`, `-F`, `--field`, `--raw-field` and `--input`, a `-F` value starting with `@` read from its file.
+What it cannot read before the call runs is refused too: a body from stdin, a body file that does not exist yet or that the same Bash call could rewrite first, and a body holding `$(`, a backtick or `$VAR`.
+A wrapper such as `bash -c` that runs gh and names the bot is refused.
+`keel queue`'s own command reaches git-guard marked with a `keel_origin` field Claude Code's hook input never carries, which lets it past this rule alone.
+In a run the refusal is logged to `decisions.tsv`, flagged for attention.
+git-guard sees only Bash calls that run gh, so it cannot close every way round: a request to GitHub's API that does not go through gh, such as `curl` with `gh auth token`, or a gh call inside a script file, gets through.

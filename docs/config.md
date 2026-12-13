@@ -58,6 +58,7 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `e2e.login` | path | the file that signs a test in |
 | `after.push` | command | runs after `keel ship` pushes to a branch with an open pull request, with `{pr}` |
 | `after.pr` | command | runs after `keel ship pr` opens a pull request, with `{pr}` |
+| `merge.queue` | command | adds a pull request into the base to the merge queue, with `{pr}`, such as Mergify's `@mergifyio queue` comment; only `keel queue` runs it |
 | `repo.roles` | list of strings | the roles a change can be seen as |
 | `repo.skills` | table | skill names in the repository's `.claude/skills/`, as lists keyed by the phase that loads them: `implement` (/keel-implement, /keel-audit-code, /keel-mockup) and `tests` (/keel-write-tests, /keel-audit-tests) |
 | `repo.<name>` | path | any other key names a path in the repository, such as `testing` or `schema` |
@@ -131,7 +132,7 @@ Either way it first checks that `stack.ports` names a port, so a stack is runnin
 A config keel cannot read fails `keel stack up` and `keel e2e` with its message, never read as no reset or no `e2e.run`; `keel stack release` warns and goes on, so a broken config never stops a tree's return.
 A `stack.reset_when` git cannot match, such as a path outside the tree, fails `keel stack up` too.
 
-## keel ship and keel merge
+## keel ship, keel merge and keel queue
 
 `keel ship push` and `keel ship pr` run the config's after-commands, so a step such as asking a review bot to look again is never left for the agent to remember.
 
@@ -157,6 +158,16 @@ Without `linear.team`, only the run's issues count.
 
 `keel merge <squash|commit>` reads `branches.merge` for the pull request's base, and when it names the other method, exits 2 saying which the base takes, such as `staging takes a merge commit: keel merge commit`.
 `squash` is a squash and `commit` a merge commit; a base with no entry takes either.
+
+`keel queue [n]` adds pull request `n`, else the current branch's, to the merge queue `merge.queue` names, for a repository whose queue is entered by a command, such as Mergify's; GitHub's own merge queue is `keel merge`'s, which reports a queued PR as `queued`.
+Without `merge.queue` it exits 2 saying the repository names no merge queue, before asking GitHub anything.
+It exits 2 with the reason, posting nothing, unless the pull request is open, not a draft, and into the base, and is verified at its head: local HEAD is the PR's head, `keel verdict` passes for it, and the head has not moved when it is read again just before posting.
+Inside a contracted run it also needs the `queue` grant.
+`{pr}` is shell-quoted, and the command goes to git-guard marked as `keel queue`'s own, then runs once with `bash -c` from the tree's top, for up to 120 seconds.
+Its facts carry the PR, the queue's checks as `gh pr checks` reports them, never waited on, and the `command`, its `exit` and the last 40 lines of its `output`.
+Exit 0 is `result: "requested"`: the command was posted, not proof the queue took the PR.
+A command that fails exits 1 as `failed`, and one git-guard refuses exits 1 as `refused`, each with its reason, and neither is retried.
+git-guard refuses any other gh call that posts to the queue's bot; `docs/status.md` says how.
 
 ## keel config
 

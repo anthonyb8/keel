@@ -70,6 +70,9 @@
 #                             merge PR n, else the current branch's, with that method once it is
 #                             ready and GitHub and the repo config's branches.merge allow it; else
 #                             exit 2 and why
+#   keel queue [n]            add PR n, else the current branch's, to the merge queue the repo
+#                             config's merge.queue names, once it is open, ready, into the base and
+#                             verified at its head, which local HEAD must be; else exit 2 and why
 #   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
 #                             print its path; a tree already holding it moves to the PR's current head;
 #                             a PR from a fork exits 2
@@ -1547,8 +1550,8 @@ contract_check() {
   grants=$(contract_field "$file" grants)
   for g in ${grants//,/ }; do
     case "$g" in
-    none | commit | push | draft-pr | pr) ;;
-    *) die "grants: $g is not none, or one of commit, push, draft-pr, pr" ;;
+    none | commit | push | draft-pr | pr | queue) ;;
+    *) die "grants: $g is not none, or one of commit, push, draft-pr, pr, queue" ;;
     esac
   done
   echo "$done_cmd"
@@ -1946,10 +1949,14 @@ ship_ask() { # ship_ask <reason>: hands the ship to the agent, saying first what
   exit 2
 }
 
-guard_why() { # guard_why <tree> <command>: git-guard's reason for refusing the command, empty when it lets it through
+# keel's own commands reach git-guard as Claude Code's would, as a PreToolUse
+# event. An origin, which Claude Code's hook input never carries, marks the one
+# command keel queue posts, so only its merge queue rule lets it through.
+guard_why() { # guard_why <tree> <command> [origin]: git-guard's reason for refusing the command, empty when it lets it through
   local out
-  out=$(jq -n --arg c "$2" --arg d "$1" \
-    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | hook_git_guard) || return 1
+  out=$(jq -n --arg c "$2" --arg d "$1" --arg o "${3:-}" \
+    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}
+      + (if $o == "" then {} else {keel_origin: $o} end)' | hook_git_guard) || return 1
   jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out"
 }
 
@@ -2325,6 +2332,74 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
   esac
 }
 
+# keel queue enters a PR into the merge queue the repo config names, such as
+# Mergify's `@mergifyio queue` comment, only once the PR is open, not a draft,
+# into the base, and verified at its head: local HEAD is the PR's head and
+# keel verdict passes for it. The command goes to git-guard marked as keel
+# queue's own, since git-guard refuses it from anywhere else, then runs once
+# from the tree's top. Exit 0 means it was posted, not that the queue took the
+# PR; the queue's own checks go into the facts and are never waited on. A state
+# it cannot settle exits 2 with why, as keel merge does, and a command that
+# fails or is refused exits 1, never retried.
+queue_pr() { # queue_pr [PR number]
+  local usage="usage: keel queue [PR number]" tree cmd base pr n oid out checks now_oid why result code dir g granted=false
+  event_start queue "$@"
+  [[ $# -eq 0 || ($# -eq 1 && "$1" =~ ^[0-9]+$) ]] || die "$usage"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  cmd=$(config_get merge.queue "$tree") || merge_ask "keel cannot read the merge queue: \`keel config\` says why"
+  [[ -n "$cmd" ]] || merge_ask "the repository names no merge queue: set merge.queue in its repo config"
+  dir=$(run_dir "$tree")
+  if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
+    for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != queue ]] || granted=true; done
+    [[ "$granted" == true ]] || merge_ask "the run's contract does not grant \`queue\`"
+  fi
+  base=$(config_get branches.base "$tree") || merge_ask "keel cannot tell the base: \`keel config\` says why"
+
+  local fields=number,title,url,state,isDraft,baseRefName,headRefName,headRefOid
+  if [[ $# -eq 1 ]]; then
+    pr=$(cd "$tree" && gh pr view "$1" --json "$fields") || die "gh could not read PR #$1"
+  else
+    pr=$(cd "$tree" && gh pr view --json "$fields" 2>/dev/null) || merge_ask "no PR for the current branch: name one"
+  fi
+  n=$(jq -r .number <<<"$pr")
+  oid=$(jq -r .headRefOid <<<"$pr")
+  merge_fact pr "$(jq -c '{number, title, url, head: .headRefName, target: .baseRefName, oid: .headRefOid, state, draft: .isDraft}' <<<"$pr")"
+  [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
+  [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
+  [[ "$(jq -r .baseRefName <<<"$pr")" == "$base" ]] || merge_ask "the PR goes into $(jq -r .baseRefName <<<"$pr"), not the base, $base"
+
+  # Verified at its head: the verdict is for local HEAD's code, so HEAD must
+  # be the commit the PR would land.
+  [[ "$(git -C "$tree" rev-parse HEAD)" == "$oid" ]] || merge_ask "local HEAD is not the PR's head, ${oid:0:12}: check it out, then /keel-verify"
+  if ! out=$(cd "$tree" && verdict 2>&1); then
+    merge_fact verdict "$(jq -Rs . <<<"$out")"
+    merge_ask "no passing verdict at the PR's head: run /keel-verify, then keel queue again"
+  fi
+  checks=$(cd "$tree" && gh pr checks "$n" --json name,bucket,link 2>/dev/null || true)
+  merge_fact checks "${checks:-[]}"
+
+  cmd=${cmd//'{pr}'/"$(printf '%q' "$n")"}
+  merge_fact command "$(jq -cn --arg c "$cmd" '$c')"
+  now_oid=$(cd "$tree" && gh pr view "$n" --json headRefOid -q .headRefOid) || die "gh could not read PR #$n again"
+  [[ "$now_oid" == "$oid" ]] || merge_ask "the head moved while it was being checked"
+  why=$(guard_why "$tree" "$cmd" queue) || die "git-guard failed on: $cmd"
+  if [[ -n "$why" ]]; then
+    EVENT_REASON="git-guard refused \`$cmd\`: $why"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "refused", reason: $r} + $f'
+    exit 1
+  fi
+  result=$(run_done_check "$tree" "$cmd" "$AFTER_TIMEOUT")
+  code=$(head -1 <<<"$result")
+  merge_fact exit "$code"
+  merge_fact output "$(tail -n +2 <<<"$result" | jq -Rs 'rtrimstr("\n")')"
+  if [[ "$code" != 0 ]]; then
+    EVENT_REASON="the queue command exited $code"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "failed", reason: $r} + $f'
+    exit 1
+  fi
+  jq -n --argjson f "$MERGE_FACTS" '{result: "requested"} + $f'
+}
+
 # Someone else's PR is run in a pool tree of its own, never in the user's
 # checkout, and on no local branch: the tree is held as keel:review-<n> and
 # detached on the commit GitHub holds as the PR's head. That commit is fetched
@@ -2532,7 +2607,7 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
+HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge queue review reflect stack e2e "
 NEEDS_VERB=" run linear stack ship issue merge review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
@@ -2571,6 +2646,7 @@ verify-brief)
   verify_brief
   ;;
 merge) merge_pr "$@" ;;
+queue) queue_pr "$@" ;;
 review)
   event_start "review${1:+ $1}" "$@"
   case "${1:-}" in

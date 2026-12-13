@@ -794,7 +794,7 @@ section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "queue --help" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
@@ -1223,7 +1223,7 @@ err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract
 check "a budget that is not a duration is refused" grep -q "not a duration" <<<"$err"
 printf 'done: false\ngrants: merge\n' >"$T/bad-grant.md"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/bad-grant.md" 2>&1)
-check "a grant keel does not know is refused, naming the ones it knows" grep -qF "grants: merge is not none, or one of commit, push, draft-pr, pr" <<<"$err"
+check "a grant keel does not know is refused, naming the ones it knows" grep -qF "grants: merge is not none, or one of commit, push, draft-pr, pr, queue" <<<"$err"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract true)" 2>&1)
 check "a done check that already passes is refused" grep -q "already passes" <<<"$err"
 eq "and starts no run" "[]" "$(in_r3 status --json .)"
@@ -1397,6 +1397,7 @@ denied "nor -R" "gh pr -R o/r merge 12"
 denied "a gh alias is refused" "gh m 12"
 denied "send-pack is refused" "git send-pack origin HEAD:refs/heads/main"
 denied "a keel merge inside a wrapper is refused" "bash -c 'keel merge squash 12'"
+denied "and so is a keel queue" "bash -c 'keel queue 12'"
 denied "update-ref -m does not pass another ref as the run's" "git update-ref -m refs/heads/feature/granted refs/heads/main HEAD"
 denied "moving a branch with branch -f is refused" "git branch -f main HEAD"
 denied "renaming one with -M is refused" "git branch -M main"
@@ -1839,6 +1840,175 @@ mv "$EV" "$T/events.saved" && mkdir "$EV"
 res=$(km squash 12)
 eq "a line it cannot write leaves keel merge's exit and output as they were" "2 a check is still pending" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .reason)"
 rmdir "$EV" && mv "$T/events.saved" "$EV"
+rm -f "$T/stubs/gh"
+
+section "queue"
+# keel queue against a gh stub that answers from files under $T/gq, logs every
+# call to calls and every comment to comments, starting from an open PR #12
+# into develop whose head is the clone's HEAD.
+QR="$T/work/acme/queue"
+git clone -q "$T/remotes/acme/app" "$QR"
+git -C "$QR" switch -q -c feat/q origin/develop
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+G="$T/gq"
+echo "$*" >>"$G/calls"
+case "$1 $2" in
+"pr view")
+  [[ "$3" == --json && -f "$G/nopr" ]] && { echo "no pull requests found for branch" >&2; exit 1; }
+  [[ "$3" == --json ]] && echo "current" >>"$G/views"
+  if [[ "$*" == *" -q "* ]]; then
+    if [[ -f "$G/moved" ]]; then cat "$G/moved"; else jq -r .headRefOid "$G/pr.json"; fi
+  else cat "$G/pr.json"; fi ;;
+"pr checks") cat "$G/checks.json" ;;
+"pr comment")
+  echo "$*" >>"$G/comments"
+  [[ -f "$G/refuse" ]] && { echo "GraphQL: Resource not accessible by integration" >&2; exit 1; }
+  echo "https://github.test/acme/app/pull/$3#issuecomment-1" ;;
+*) echo "gh stub: unexpected $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/stubs/gh"
+qset() { jq -c "$1" "$T/gq/pr.json" >"$T/gq/pr.tmp" && mv "$T/gq/pr.tmp" "$T/gq/pr.json"; }
+qreset() {
+  rm -rf "$T/gq" && mkdir -p "$T/gq"
+  jq -cn --arg o "$(git -C "$QR" rev-parse HEAD)" \
+    '{number: 12, title: "t", url: "u", state: "OPEN", isDraft: false, baseRefName: "develop", headRefName: "feat/q", headRefOid: $o}' >"$T/gq/pr.json"
+  echo '[{"name":"Queue: Embarked in merge queue","bucket":"pending","link":"https://ci/q"}]' >"$T/gq/checks.json"
+}
+kq() { # kq [args] -> keel queue's output, then its exit code on the last line
+  local out code
+  out=$(cd "$QR" && "$K" queue "$@" 2>&1)
+  code=$?
+  printf '%s\n%s\n' "$out" "$code"
+}
+queued() { sed '$d' <<<"$1" | jq -r "$2"; }
+qasks() { # qasks <name> <reason> [args]: exit 2 with that reason, and nothing posted
+  local name="$1" reason="$2" res
+  shift 2
+  res=$(kq "$@")
+  eq "$name" "2|$reason|" "$(tail -1 <<<"$res")|$(queued "$res" .reason 2>/dev/null)|$(cat "$T/gq/comments" 2>/dev/null)"
+}
+qverified() { # a keel-verifier's pass on the clone's code as it is now
+  jq -n --arg c "$QR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"q\(now)",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+}
+QUEUE_POST="gh pr comment 12 --body '@mergifyio queue'"
+
+qreset
+res=$(kq 12)
+eq "with no merge.queue it exits 2 saying the repository names none, before asking GitHub anything" \
+  "2|the repository names no merge queue: set merge.queue in its repo config|" \
+  "$(tail -1 <<<"$res")|$(queued "$res" .reason)|$(cat "$T/gq/calls" 2>/dev/null)"
+eq "and with none, git-guard lets a comment to the bot through" "" "$(guard_why "$QUEUE_POST" "$QR")"
+acme_config "merge.queue = \"gh pr comment {pr} --body '@mergifyio queue'\""
+qreset
+qasks "with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qverified
+qreset
+res=$(kq 12)
+eq "verified at its head, it posts the queue command and exits 0 with the PR, the command and its output" \
+  "0|requested|12|gh pr comment 12 --body '@mergifyio queue'|0|https://github.test/acme/app/pull/12#issuecomment-1" \
+  "$(tail -1 <<<"$res")|$(queued "$res" '.result, .pr.number, .command, .exit, .output' | paste -sd'|')"
+eq "posting it once" "pr comment 12 --body @mergifyio queue" "$(cat "$T/gq/comments")"
+eq "with the queue's checks in the facts, not waited on" "pending" "$(queued "$res" '.checks[0].bucket')"
+eq "logging its call" '["queue",["12"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
+qreset
+res=$(kq)
+eq "with no number it takes the current branch's PR" "0|current|pr comment 12 --body @mergifyio queue" \
+  "$(tail -1 <<<"$res")|$(cat "$T/gq/views")|$(cat "$T/gq/comments")"
+qreset
+touch "$T/gq/nopr"
+qasks "with no number and no PR for the branch, it asks" "no PR for the current branch: name one"
+for c in '.isDraft = true|the PR is a draft' \
+  '.state = "CLOSED"|the PR is not open' \
+  '.baseRefName = "main"|the PR goes into main, not the base, develop' \
+  '.headRefOid = "bbbbbbbbbbbbbbbb"|local HEAD is not the PR'"'"'s head, bbbbbbbbbbbb: check it out, then /keel-verify'; do
+  IFS='|' read -r filter reason <<<"$c"
+  qreset
+  qset "$filter"
+  qasks "not ready: $reason" "$reason" 12
+done
+qreset
+echo bbb >"$T/gq/moved"
+qasks "a head that moved while it was checked asks" "the head moved while it was being checked" 12
+qreset
+touch "$T/gq/refuse"
+res=$(kq 12)
+eq "a queue command that fails exits 1 with its output, posted once and not retried" \
+  "1|failed|the queue command exited 1|true|1|1" \
+  "$(tail -1 <<<"$res")|$(queued "$res" '[.result, .reason, (.output | contains("Resource not accessible")), .exit] | map(tostring) | join("|")')|$(wc -l <"$T/gq/comments")"
+echo more >"$QR/more.txt" && git -C "$QR" add more.txt && git -C "$QR" commit -q -m "more code"
+qreset
+qasks "new code at the head needs the verifier again" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qverified
+for bad in "x" "12 13"; do
+  qreset
+  # shellcheck disable=SC2086 # each case is its own words
+  eq "\`keel queue $bad\` is a usage error, asking GitHub nothing" "1|" "$(cd "$QR" && "$K" queue $bad >/dev/null 2>&1; echo "$?")|$(cat "$T/gq/calls" 2>/dev/null)"
+done
+
+# git-guard refuses any other way to post to the queue's bot, run or not.
+# Each refusal must come from the rule its case names, so a body file read from
+# the wrong directory cannot pass as one that names the bot: the reason has to
+# hold the fragment given, by default that the call posts to the bot.
+qrefused() { # qrefused <name> <command> [reason fragment]: git-guard refuses it for that reason, pointing to keel queue
+  local why
+  why=$(guard_why "$2" "$QR")
+  if [[ "$why" == *'`keel queue`'* && "$why" == *"${3:-posts to @mergifyio}"* ]]; then pass "$1"; else fail "$1" "got: ${why:-let through}"; fi
+}
+qrefused "outside a run git-guard refuses a raw queue comment, pointing to keel queue" "$QUEUE_POST"
+qrefused "whatever the case of the bot's name" "gh pr comment 12 --body '@Mergifyio queue'"
+qrefused "and its shorter handle" "gh pr comment 12 --body '@Mergify queue'"
+qrefused "with -b" "gh pr comment 12 -b 'please @mergifyio queue'"
+qrefused "with --body=" "gh pr comment 12 '--body=@mergifyio queue'"
+qrefused "as a review" "gh pr review 12 --comment --body '@mergifyio queue'"
+qrefused "as an issue comment" "gh issue comment 12 --body '@mergifyio queue'"
+qrefused "through gh api" "gh api repos/acme/app/issues/12/comments -f 'body=@mergifyio queue'"
+printf 'Ready.\n\n@mergifyio queue\n' >"$QR/queue-body.md"
+printf 'Looks good.\n' >"$QR/plain-body.md"
+qrefused "from a body file, read from the command's directory" "gh pr comment 12 --body-file queue-body.md"
+qrefused "and with -F" "gh pr comment 12 -F queue-body.md"
+qrefused "and from a gh api field read from a file" "gh api repos/acme/app/issues/12/comments -F body=@queue-body.md"
+qrefused "a body from stdin, which it cannot see" "gh pr comment 12 --body-file -" "from stdin"
+qrefused "a body file that does not exist yet" "gh pr comment 12 --body-file later.md" "does not exist yet"
+qrefused "a body file the same call could rewrite first" "echo '@mergifyio queue' >plain-body.md && gh pr comment 12 --body-file plain-body.md" "of its own"
+qrefused "a body holding a substitution" "gh pr comment 12 --body \"\$(cat queue-body.md)\"" "expands only when it runs"
+qrefused "or a backtick" "gh pr comment 12 --body \"\`cat queue-body.md\`\"" "expands only when it runs"
+qrefused "or a variable" "gh pr comment 12 --body \"\$MSG\"" "expands only when it runs"
+qrefused "and that holds with --edit-last" "gh pr comment 12 --edit-last --body \"\$(cat queue-body.md)\"" "expands only when it runs"
+qrefused "a wrapper that runs gh and names the bot" "bash -c \"gh pr comment 12 --body '@mergifyio queue'\"" "inside this wrapper"
+qrefused "a command it cannot parse that comments" "gh pr comment 12 --body \"it's" "could not parse"
+eq "a review bot's after-command, such as endo's after.push, still goes through" "" "$(guard_why "gh pr comment 12 --body '@coderabbitai review'" "$QR")"
+eq "and so does a comment from a body file that names no bot" "" "$(guard_why "gh pr comment 12 --body-file plain-body.md" "$QR")"
+eq "and one with a literal dollar amount" "" "$(guard_why "gh pr comment 12 --body 'costs \$5'" "$QR")"
+eq "and reading the PR" "" "$(guard_why "gh pr view 12" "$QR")"
+for m in "@me thanks" "@merge this"; do
+  eq "a mention that is only a short prefix of the bot's handle, such as \`$m\`, goes through" "" "$(guard_why "gh pr comment 12 --body '$m'" "$QR")"
+done
+
+# In a contracted run, keel queue needs the queue grant.
+printf 'goal: g\ndone: false\ngrants: commit\n\nNotes.\n' >"$T/queue-contract.md"
+(cd "$QR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/queue-contract.md" >/dev/null)
+qverified
+qreset
+qasks "in a run without the queue grant, keel queue exits 2" "the run's contract does not grant \`queue\`" 12
+check "and git-guard refuses it" grep -qF 'does not grant `queue`' <<<"$(guard_why "keel queue 12" "$QR")"
+qrefused "in a run git-guard refuses a raw queue comment" "$QUEUE_POST"
+check "and logs the refusal for attention" grep -q "refused .gh pr comment 12 --body @mergifyio queue.*yes$" "$(cd "$QR" && "$K" run dir)/decisions.tsv"
+(cd "$QR" && "$K" run stop stopped >/dev/null)
+printf 'goal: g\ndone: false\ngrants: commit, queue\n\nNotes.\n' >"$T/queue-contract.md"
+err=$(cd "$QR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/queue-contract.md" 2>&1 >/dev/null)
+eq "a contract granting queue starts a run" "0|" "$?|$err"
+qverified
+qreset
+eq "git-guard lets keel queue through in a run granting queue" "" "$(guard_why "keel queue 12" "$QR")"
+res=$(kq 12)
+eq "and keel queue posts the queue command" "0|requested|pr comment 12 --body @mergifyio queue" \
+  "$(tail -1 <<<"$res")|$(queued "$res" .result)|$(cat "$T/gq/comments")"
+out=$(jq -n --arg c "gh pr merge 12 --squash" --arg d "$QR" '{tool_input: {command: $c}, cwd: $d, keel_origin: "queue"}' | $K hook git-guard)
+check "keel queue's mark lets a command past the queue rule alone, never the run's others" grep -q "never done inside a run" <<<"$out"
+(cd "$QR" && "$K" run stop stopped >/dev/null)
+acme_config
 rm -f "$T/stubs/gh"
 
 section "ship"

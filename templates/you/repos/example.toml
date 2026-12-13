@@ -80,6 +80,10 @@ push = "gh pr comment {pr} --body '@coderabbitai review'"
 # Runs after a pull request is opened.
 pr = "gh pr comment {pr} --body '@coderabbitai review'"
 
+[merge]
+# Adds a pull request into the base to the merge queue; only `keel queue` runs it.
+queue = "gh pr comment {pr} --body '@mergifyio queue'"
+
 [repo]
 # The roles a change can be seen as.
 roles = ["admin", "member"]
