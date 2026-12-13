@@ -10,6 +10,8 @@ Each run is `~/.local/state/keel/runs/<tree-key>/status.json`, outside the tree,
 Join a run to a tree by its `tree` field, not by the key.
 Writes go to a temporary file in the same folder and are then renamed, so a reader never sees half a file.
 An ended run moves to `runs/archive/<tree-key>/<started_at>/` and is no longer listed.
+Returning a tree does not end its run, so `keel provision`, which treehouse runs on every new lease, first archives any run the last lease left in the tree, with the note `tree leased again`: an active or paused one as `stopped`, one that already ended on its own keeping its state.
+A run it cannot archive is named in one `keel:` line on stderr, and provisioning goes on.
 
 ## Schema, version 1
 
@@ -23,13 +25,16 @@ A change that would break a reader bumps `version`.
 | `branch` | string | the branch the run started on, empty when detached |
 | `playbook` | string | the playbook the router matched, such as `bug-fix` |
 | `goal` | string | the goal as the router restated it |
+| `issues` | array | the issue ids the run works on, such as `ANB-140`, uppercase, each once, in the order they joined: the id in the branch name at `keel run start`, the id a `keel ship` commit headline starts with, and any `keel run issue add` names. `keel status` prints `[]` for a run started before issues, which has no `issues` key |
 | `state` | string | `active`, `paused`, `done`, `stopped` or `failed`; a run that stopped or failed on its own, by giving up or by its budget, stays listed until `keel run stop` archives it |
 | `reason` | string | set when a run ended on its own: `gave up` or `budget` |
 | `playbook_hash` | string or null | the sha256 of `method/playbooks/<playbook>.md` when the run started, so runs that followed different versions of a playbook can be told apart; null when there is no such file |
-| `steps` | array | the playbook's steps, each `{title, state, reason, skip_code, attempts}`, with `state` one of `pending`, `doing`, `done` or `skipped`, and `skip_code` and `reason` set only on a skipped step |
+| `steps` | array | the playbook's steps, each `{title, state, reason, skip_code, attempts, stage}`, with `state` one of `pending`, `doing`, `done` or `skipped`, and `skip_code` and `reason` set only on a skipped step |
 | `steps[].skip_code` | string or null | why a step was skipped: `not-applicable` (it does not apply to this task), `already-done` (its work was done earlier), `user-said` (the user said to skip it) or `blocked` (it cannot run here); `reason` holds the note given with it, null when there was none. A run started before skip codes has no `skip_code` key, and its skips keep their free-text `reason` |
 | `steps[].attempts` | array | one `{started_at, ended_at, state}` per time the step was set to `doing`; the open one has `ended_at` null and `state` `doing`, and a closed one says how it ended: `done`, `skipped`, `left` (another step was set to `doing`), `paused` or `ended` (the run stopped, gave up or ran out of budget). Step 1 is set to `doing` when the run starts. Any later step finished or skipped without being set to `doing` has none, and a run started before attempts were recorded has no `attempts` key |
+| `steps[].stage` | string or null | the stage the step belongs to, `understanding`, `building`, `checking` or `shipping`, from the `###` heading it sits under in the playbook's `## Steps`; null for a step under no such heading and for every step of a run started with `--steps`. A run started before stages has no `stage` key on its steps |
 | `current` | number or null | the 1-based step being worked on, else the first one still open, else null; a run starts on step 1 |
+| `stage` | string or null | the stage of the `current` step, added by `keel status` and never stored; null when `current` is null or the step has no stage |
 | `started_at`, `updated_at` | string | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `stale` | boolean | an active run whose tree had no live process at the last `keel sweep` |
 | `attention` | number | the count of rows in the run's `decisions.tsv` flagged for attention |
@@ -42,10 +47,16 @@ An archived run also has `ended_at` and `note`.
 
 ## Commands
 
-- `keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]` starts a run in the current tree on step 1, with the playbook's numbered steps, word for word, read from the same version of the file its hash is taken from; `--steps <file>`, one step per line, gives them instead, as for a task no playbook fits. It refuses when an active or paused run holds the tree, unless `--replace`, which archives the old one as `stopped`.
+- `keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]` starts a run in the current tree on step 1, with the playbook's numbered steps, word for word, each with the stage of the heading it sits under, read from the same version of the file its hash is taken from; `--steps <file>`, one step per line, gives them instead, as for a task no playbook fits. It refuses when an active or paused run holds the tree, unless `--replace`, which archives the old one as `stopped`.
 - `keel run step <n> doing|done|skip <code> [note] [--next]` moves a step on, and resumes a paused run; `--next` after `done` or a skip also starts step n+1 in the same update, and on the last step it is refused, changing nothing. A skip takes one of four codes, `not-applicable`, `already-done`, `user-said` or `blocked`, and any other is refused with the four listed.
+- `keel run issue add <ID>` adds an issue id, such as `ANB-144`, to the run's `issues`, uppercased, from any team and without asking Linear; an id already listed changes nothing and still exits 0.
+  It refuses a malformed id, and outside an active or paused run it fails with `no active run`; a paused run takes the id and stays paused.
+  Two other places add ids on their own.
+  `keel run start` adds the first id of the repository's team, its repo config's `linear.team`, found in the branch name in any case, so `feature/anb-140-export` starts the run with `ANB-140`; a new run starts with that id or none, never carrying ids over from an archived run.
+  `keel ship`, after it commits, adds the id of that team its headline starts with, written in capitals, such as `ANB-143` from `ANB-143 Fix the export timeout`; this is best effort, so a failure here never changes what `keel ship` does or its exit code.
 - `keel run pause` pauses the run; a resume note on stdin is kept in its folder as `resume.md`.
 - `keel run stop done|stopped|failed [--note <text>] [--tree <path>]` ends the run and archives it.
+- `keel provision [dir]` archives the run the tree's last lease left, if any, as above, before it provisions the tree.
 
 ## Verdicts outside a run
 

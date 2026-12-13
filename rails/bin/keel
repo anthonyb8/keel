@@ -21,8 +21,9 @@
 #                             where each came from; docs/config.md
 #   keel config check [file]  check a config file, else the one this repository matches, against this
 #                             tree: unknown keys, wrong types, missing paths and package.json scripts
-#   keel provision [dir]      prepare a fresh worktree: the repo config's provision.run, else npm ci
-#                             when the tree has a package-lock.json
+#   keel provision [dir]      prepare a fresh worktree: archive any run the tree's last lease left,
+#                             then the repo config's provision.run, else npm ci when the tree has a
+#                             package-lock.json
 #   keel sweep [--apply]      return idle keel-leased trees in this repo's pool that hold no work,
 #                             and release the stacks of trees already returned
 #   keel linear <verb> ...    Linear for this repository's workspace, over its API:
@@ -45,6 +46,8 @@
 #   keel run pause            pause the run; a resume note on stdin goes into its folder
 #   keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]
 #                             log a decision to the run's decisions.tsv
+#   keel run issue add <ID>   list an issue the run works on, once; a run also lists its branch's
+#                             issue and the issue a `keel ship` commit headline starts with
 #   keel run stop done|stopped|failed [--note <text>] [--tree <path>]
 #                             end the run and archive it
 #   keel status --json [path] every run not yet archived, or the one for path; docs/status.md
@@ -755,7 +758,7 @@ issue_cmd() { # issue begin [ID]
   target=$(linear_target "$PWD") || exit 1
   LINEAR_ENV=${target#* }
   issue=$(gql 'query IssueBegin($id: String!) { issue(id: $id) {
-      identifier branchName state { name } project { name }
+      identifier branchName description labels { nodes { name } } state { name } project { name }
       inverseRelations { nodes { type issue { identifier state { name type } project { name } } } } } }' --arg id "$id" | jq -c .issue)
   [[ "$issue" != null ]] || die "Linear has no issue $id"
   state=$(jq -r .state.name <<<"$issue")
@@ -766,7 +769,14 @@ issue_cmd() { # issue begin [ID]
   ref=""
   if [[ -n "$base" ]] && git rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then ref="origin/$base"; fi
   cleared=$([[ -z "$ref" ]] || git log --format=%s "$ref..HEAD" | { grep -oE '^[A-Z]+-[0-9]+' || true; } | sort -u | jq -Rsc 'split("\n")[:-1]')
-  ISSUE_FACTS=$(jq -c --arg p "$project" --argjson cleared "${cleared:-[]}" '{id: .identifier, branchName, state: .state.name,
+  # The branch is <type>/<Linear's branchName without its user prefix>: fix for
+  # an issue filed from the bug template, which /keel-pickup tells by its
+  # Symptom heading, chore for one labelled Chore, else feature.
+  ISSUE_FACTS=$(jq -c --arg p "$project" --argjson cleared "${cleared:-[]}" '{id: .identifier,
+    branch: ((if (.description // "" | split("\n") | any(test("^## Symptom\\s*$"))) then "fix"
+      elif any((.labels.nodes // [])[]; .name | ascii_downcase == "chore") then "chore" else "feature" end)
+      + "/" + (.branchName | sub("^[^/]*/"; ""))),
+    branchName, state: .state.name,
     blockers: [.inverseRelations.nodes[] | select(.type == "blocks" and (.issue.state.type | IN("completed", "canceled") | not))
       | .issue | {id: .identifier, state: .state.name,
         cleared: ((.project.name // "") == $p and $p != "" and (.identifier | IN($cleared[])))}]}' <<<"$issue")
@@ -1174,7 +1184,7 @@ run_holding() {
 }
 
 run_start() {
-  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch dir held done_cmd="" playbook_hash="" book="" lines
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" playbook_hash="" book="" lines stages=""
   while (($#)); do
     case "$1" in
     --playbook) playbook="${2:-}" && shift 2 ;;
@@ -1200,6 +1210,13 @@ run_start() {
     lines=$(cat "$steps")
   elif [[ -n "$book" ]]; then
     lines=$(grep -E '^[0-9]+\.[[:space:]]+' <<<"$book" || true)
+    # One line per step, in step order: the stage heading it sits under inside
+    # "## Steps", lowercased, or empty under no or an unknown heading.
+    stages=$(awk '
+      /^## / { steps = ($0 ~ /^## Steps[[:space:]]*$/); stage = ""; next }
+      /^### / && steps { stage = tolower($0); sub(/^### /, "", stage); sub(/[[:space:]]+$/, "", stage)
+                         if (stage !~ /^(understanding|building|checking|shipping)$/) stage = ""; next }
+      /^[0-9]+\.[[:space:]]+/ { print stage }' <<<"$book")
   else
     die "no playbook named $playbook: give its steps with --steps <file>, one per line"
   fi
@@ -1229,16 +1246,27 @@ run_start() {
     run_archive "$dir" "$(jq -r .state "$dir/status.json")" "$(jq -r '.note // ""' "$dir/status.json")"
   fi
   branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || echo "")
+  # A broken config does not stop the run: its message shows, and the run
+  # starts with no issues rather than failing over a field it can do without.
+  team=$(config_get linear.team "$tree") || team=""
   mkdir -p "$dir"
-  # One step per non-empty line, a leading "1. " or "- " dropped. Step 1 opens
-  # with the run, so its work is counted as its own from the start.
+  # One step per non-empty line, a leading "1. " or "- " dropped, with the stage
+  # on the same line of $stages, null without one. Step 1 opens with the run,
+  # so its work is counted as its own from the start. The run's first issue is
+  # the first id of the repository's team in the branch name, in any case and
+  # whole, so anb-14 is never read out of anb-140; with no team, none.
   jq -n --arg tree "$tree" --arg branch "$branch" --arg playbook "$playbook" --arg goal "$goal" \
-    --arg now "$(now)" --arg steps "$lines" --arg ph "$playbook_hash" '{
+    --arg now "$(now)" --arg steps "$lines" --arg stages "$stages" --arg ph "$playbook_hash" --arg team "$team" '{
       version: 1, tree: $tree, branch: $branch, playbook: $playbook, goal: $goal,
+      issues: (if $team | test("^[A-Za-z0-9]+$")
+               then [$branch | ascii_upcase | match("(?<![A-Z0-9])" + ($team | ascii_upcase) + "-[0-9]+(?![0-9])") | .string]
+               else [] end),
       playbook_hash: (if $ph == "" then null else $ph end),
       state: "active",
-      steps: [$steps | split("\n")[] | sub("^\\s*([0-9]+[.)]|[-*])\\s+"; "") | select(test("\\S"))
-              | {title: ., state: "pending", reason: null, skip_code: null, attempts: []}],
+      steps: (($stages | split("\n")) as $st | [$steps | split("\n") | to_entries[]
+              | {title: (.value | sub("^\\s*([0-9]+[.)]|[-*])\\s+"; "")), stage: ($st[.key] // "" | if . == "" then null else . end)}
+              | select(.title | test("\\S"))
+              | {title, state: "pending", reason: null, skip_code: null, attempts: [], stage}]),
       current: 1, started_at: $now, updated_at: $now, stale: false,
       attention: 0, done_check: null, verifier: null, gate: null, contract_hash: null
     } | .steps[0] |= (.state = "doing" | .attempts = [{started_at: $now, ended_at: null, state: "doing"}])' | write_atomic "$dir/status.json"
@@ -1261,6 +1289,22 @@ held_run_dir() { # held_run_dir <tree or ""> [any]: "any" also takes a run that 
     run_holding "$tree" >/dev/null || die "no active run in $tree"
   fi
   echo "$dir"
+}
+
+# Adds an issue id to the run's issues, after those already there, unless it is
+# one of them, when status.json is left untouched. A run from before issues has
+# no key, which jq reads as an empty list. A paused run stays paused.
+run_add_issue() { # run_add_issue <run dir> <ID>
+  jq -e --arg id "$2" '(.issues // []) | index([$id]) != null' "$1/status.json" >/dev/null && return 0
+  run_update "$1" '.issues = (.issues // []) + [$id]' --arg id "$2"
+}
+
+run_issue() {
+  local usage="usage: keel run issue add <ID>" dir
+  [[ "${1:-}" == add && $# -eq 2 ]] || die "$usage"
+  [[ "$2" =~ ^[A-Za-z]+-[0-9]+$ ]] || die "$2 is not an issue id, such as ABC-123"
+  dir=$(held_run_dir "") || exit 1
+  run_add_issue "$dir" "$(tr '[:lower:]' '[:upper:]' <<<"$2")"
 }
 
 # Why a step was skipped, from a fixed set so skips can be counted: the step
@@ -1353,6 +1397,37 @@ run_stop() {
   echo "run $state; archived"
 }
 
+# Returning a tree does not stop its run, so a tree leased again can still list
+# the last lease's run, which would hold it. `keel provision`, which treehouse
+# runs on every new lease, archives that run first: an active or paused one as
+# stopped, one that already ended keeping its state. Only that command does
+# this, never provision(), which `keel review tree` also runs on a reused tree
+# whose run may be live. The archive runs in a subshell with errexit on, outside
+# any || or if, where bash would turn errexit off: a failed status update then
+# stops before the folder moves, so no run reaches the archive still active.
+# A failure is reported, never fatal, so provisioning goes on.
+end_leftover_run() { # end_leftover_run <dir>
+  local tree dir why rc
+  tree=$(tree_of "$1" 2>/dev/null) || return 0
+  dir=$(run_dir "$tree")
+  [[ -f "$dir/status.json" ]] || return 0
+  set +e
+  why=$({
+    set -e
+    state=$(jq -r .state "$dir/status.json")
+    if [[ "$state" == active || "$state" == paused ]]; then state=stopped; fi
+    run_archive "$dir" "$state" "tree leased again"
+  } 2>&1 >/dev/null)
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    # The last thing said, on one line: die's own line, or the tool's that failed.
+    why=$(awk 'NF {sub(/^keel: /, ""); last = $0} END {print last}' <<<"$why")
+    echo "keel: could not end the run left in $tree: ${why:-exit $rc}" >&2
+  fi
+  return 0
+}
+
 # Pauses the run; a resume note on stdin, when given, goes into its folder.
 run_pause() {
   local dir
@@ -1375,8 +1450,9 @@ run() {
   stop) run_stop "$@" ;;
   pause) run_pause "$@" ;;
   decide) run_decide "$@" ;;
+  issue) run_issue "$@" ;;
   dir) held_run_dir "${1:-}" any ;;
-  *) die "usage: keel run start|step|stop|pause|decide|dir ..." ;;
+  *) die "usage: keel run start|step|stop|pause|decide|issue|dir ..." ;;
   esac
 }
 
@@ -1407,6 +1483,8 @@ status() {
     ($stale | split("\n") | map(select(. != ""))) as $stale
     | [inputs
        | .stale = (.state == "active" and (.tree as $t | $stale | index($t) != null))
+       | .stage = (if .current == null then null else .steps[.current - 1].stage end)
+       | .issues = (.issues // [])
        | select(.tree as $t | $path == "" or $path == $t or ($path | startswith($t + "/")))]' \
     "${files[@]}"
 }
@@ -1907,10 +1985,68 @@ ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <contracted: 
   SHIP_FACTS=$(jq -c --argjson e "$entry" '.after += [$e]' <<<"$SHIP_FACTS")
 }
 
+# After a commit, the id of the repository's team that starts its headline, as
+# written, joins the tree's active or paused run. Best effort, in a subshell so
+# even die stays inside it: the commit has landed, so nothing here may change
+# what keel ship does or how it exits.
+ship_join_issue() { # ship_join_issue <tree>
+  (
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ ]] || exit 0
+    id=$(git -C "$1" log -1 --format=%s | grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+") || exit 0
+    run_holding "$1" >/dev/null || exit 0
+    run_add_issue "$(run_dir "$1")" "$id"
+  ) >/dev/null 2>&1 || true
+}
+
+# The issues a PR from the tree is for, one per line, each once: the issues of
+# the run holding the tree, then each id of the repository's team that starts
+# a commit headline since origin/<base>, oldest first, so a project's PR names
+# every issue it built. Best effort: what keel cannot read adds nothing.
+ship_issue_ids() { # ship_issue_ids <tree> <base>
+  (
+    if run_holding "$1" >/dev/null; then jq -r '(.issues // [])[]' "$(run_dir "$1")/status.json"; fi
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ && -n "$2" ]] || exit 0
+    git -C "$1" rev-parse --verify --quiet "origin/$2^{commit}" >/dev/null || exit 0
+    git -C "$1" log --reverse --format=%s "origin/$2..HEAD" |
+      grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+"
+  ) 2>/dev/null | awk 'NF && !seen[$0]++' || true
+}
+
+# Of the ids, one per line, those the PR body does not link yet. Linear links
+# an issue only when one of its magic words comes before the id, as in "Fixes
+# ANB-1" or "Part of ANB-1, ANB-2 and ANB-3", in any case; a bare mention links
+# nothing, and a deliberate "Part of" counts as linked.
+SHIP_LINK_WORDS='clos(e|es|ed|ing)|fix(es|ed|ing)?|resolv(e|es|ed|ing)|complet(e|es|ed|ing)|refs?|references|part[[:space:]]+of|relate(d|s)[[:space:]]+to|contributes[[:space:]]+to|towards?'
+
+ship_unlinked() { # ship_unlinked <ids> <body>
+  local id='[[:alnum:]]+-[0-9]+' sep='([[:space:]]*,[[:space:]]*(and[[:space:]]+)?|[[:space:]]+and[[:space:]]+)' linked
+  [[ -n "$1" ]] || return 0
+  linked=$(grep -oiE "(^|[^[:alnum:]_])($SHIP_LINK_WORDS):?[[:space:]]+$id($sep$id)*" <<<"$2" |
+    grep -oE "$id" | tr '[:lower:]' '[:upper:]' || true)
+  grep -vxF -f <(printf '%s' "$linked") <<<"$1" || true
+}
+
+# After a push to a branch whose PR is already open, the branch's issues that
+# PR's body does not link, as `unlinked`. keel never edits the body, which is
+# a separate ask, so it only reports them. Best effort, since the push has
+# landed: a gh that fails, or a repository off GitHub, adds no fact.
+ship_unlinked_fact() { # ship_unlinked_fact <tree> <PR url or branch>
+  local base ids pr missing
+  base=$(config_get branches.base "$1" 2>/dev/null) || return 0
+  ids=$(ship_issue_ids "$1" "$base")
+  [[ -n "$ids" ]] || return 0
+  pr=$(cd "$1" && gh pr view "$2" --json state,baseRefName,body 2>/dev/null) || return 0
+  jq -e --arg b "$base" '.state == "OPEN" and .baseRefName == $b' <<<"$pr" >/dev/null 2>&1 || return 0
+  missing=$(ship_unlinked "$ids" "$(jq -r '.body // ""' <<<"$pr")")
+  [[ -z "$missing" ]] || ship_fact unlinked "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
+}
+
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
   local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
-  local after_push="" after_pr="" n
+  local after_push="" after_pr="" n missing=""
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
   case "$verb" in commit | push | pr) shift ;; *) die "$usage" ;; esac
@@ -1989,6 +2125,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     if [[ -n "$staged" ]]; then
       git -C "$tree" commit -q -F "$message" || die "git commit failed"
       ship_fact committed "$(git -C "$tree" rev-parse HEAD | jq -R .)"
+      ship_join_issue "$tree"
     elif [[ "$verb" == commit ]]; then
       ship_ask "nothing to commit in $(paste -sd' ' < <(printf '%s\n' "${files[@]}"))"
     fi
@@ -2026,9 +2163,21 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # and counts as a push. A new PR runs after.pr only.
   if [[ "$verb" == pr && -z "$open" ]]; then
     [[ "$contracted" == false ]] || draft=(--draft)
+    # Each issue of the branch the body does not link, read after the commit
+    # above, gets one Fixes line after a blank line at the end of the body gh
+    # reads on stdin, so Linear moves it with the PR; the agent's own file is
+    # left as it is.
+    missing=$(ship_unlinked "$(ship_issue_ids "$tree" "$base")" "$(<"$body")")
+    [[ -z "$missing" ]] || ship_fact fixes "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
     # No --head: the push above set the branch's upstream, and git-guard refuses --head in a run.
-    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body"
-    url=$(cd "$tree" && gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file "$body" 2>&1) ||
+    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file -
+    url=$(cd "$tree" && {
+      cat "$body"
+      if [[ -n "$missing" ]]; then
+        [[ -z "$(tail -c1 "$body")" ]] || echo
+        printf '\nFixes %s\n' "${missing//$'\n'/, }"
+      fi
+    } | gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file - 2>&1) ||
       die "gh could not open the PR: $url"
     url=$(tail -1 <<<"$url")
     [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$contracted"
@@ -2040,6 +2189,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
       ship_after push "$after_push" "$n" "$tree" "$contracted"
     done
   fi
+  ship_unlinked_fact "$tree" "${open:-$branch}"
   jq -n --argjson f "$SHIP_FACTS" --arg u "$open" '{result: "pushed"} + (if $u == "" then {} else {pr: $u} end) + $f'
 }
 
@@ -2391,7 +2541,10 @@ use) use "$@" ;;
 base) config_get branches.base "${1:-$PWD}" ;;
 protected) config_get branches.protected "${1:-$PWD}" ;;
 config) exec python3 -I "$LIB_DIR/config.py" "$HOME/.keel/you/repos" "$@" ;;
-provision) provision "${1:-$PWD}" ;;
+provision)
+  end_leftover_run "${1:-$PWD}"
+  provision "${1:-$PWD}"
+  ;;
 sweep) sweep "${1:-}" ;;
 run) event_start "run${1:+ $1}" "$@"; run "$@" ;;
 status) status "$@" ;;

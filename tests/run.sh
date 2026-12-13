@@ -931,6 +931,8 @@ said() { sed '$d' <<<"$1" | jq -r "$2"; }
 res=$(begin)
 eq "with no ID it takes the branch name's, and goes on from Backlog past a blocker that is done" \
   "exit 0|go|ANB-12|x/anb-12-foo|Backlog" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .id, .branchName, .state] | join("|")')"
+eq "it names a feature's branch feature/ and Linear's branch name without its user prefix, though the description mentions the bug template's heading" \
+  "feature/anb-12-foo" "$(said "$res" .branch)"
 res=$(begin ANB-60)
 eq "an issue In Review exits 2 with stop" "exit 2|stop|ANB-60 is In Review" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
 res=$(begin ANB-61)
@@ -939,10 +941,12 @@ eq "an open blocker from another project exits 2 with ask, naming it" "exit 2|as
 res=$(begin ANB-63)
 eq "from In Progress, one from the same project with a commit on this branch counts as cleared" "exit 0|go|In Progress|true" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .state, (.blockers[0].cleared | tostring)] | join("|")')"
+eq "an issue filed from the bug template, with a Symptom heading, is built on fix/" "fix/anb-63-foo" "$(said "$res" .branch)"
 eq "and the call is logged" '["issue begin",["begin","ANB-63"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
 res=$(begin ANB-65)
 eq "but one from the same project with no commit on this branch is still open" "exit 2|ask|ANB-65 is blocked by ANB-66, still open" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
+eq "one labelled Chore among others is built on chore/" "chore/anb-65-foo" "$(said "$res" .branch)"
 res=$(begin ANB-64)
 eq "a state that is neither go nor stop exits 2 with ask" "exit 2|ask" "$(tail -1 <<<"$res")|$(said "$res" .result)"
 git -C "$IB" switch -q -c no-issue-here
@@ -1004,11 +1008,11 @@ eq "status lists it with its playbook, goal, branch and state" '["bug-fix","The 
 eq "with the steps from the file, numbering and bullets dropped" '["Reproduce it.","Narrow the cause.","Fix it at the root."]' "$(st '[.[0].steps[].title]')"
 # The schema in docs/status.md: every field present, with its type. A missing
 # key reads as null in jq, so presence is checked by name.
-eq "status follows docs/status.md version 1" "true" "$(st '.[0] | (["version","tree","branch","playbook","playbook_hash","goal","state",
+eq "status follows docs/status.md version 1" "true" "$(st '.[0] | (["version","tree","branch","playbook","playbook_hash","goal","issues","state",
     "steps","current","started_at","updated_at","stale","attention","done_check","verifier","gate"] - keys) == []
   and .version == 1
   and (.tree|type) == "string" and (.branch|type) == "string" and (.playbook|type) == "string"
-  and (.goal|type) == "string" and (.state|IN("active","paused","done","stopped","failed"))
+  and (.goal|type) == "string" and .issues == [] and (.state|IN("active","paused","done","stopped","failed"))
   and (.steps|type) == "array" and all(.steps[]; (.title|type) == "string" and (.state|IN("pending","doing","done","skipped")) and has("reason") and has("skip_code") and .skip_code == null and (.attempts|type) == "array")
   and (.current == null or (.current|type) == "number")
   and all(.started_at, .updated_at; test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.stale|type) == "boolean"
@@ -1099,10 +1103,14 @@ section "runs are written whole"
 create R2 "$ACME" feature/run-2
 (cd "$R2" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null)
 f="$RUNS/${R2//[\/.]/-}/status.json"
-# A run recorded before attempts existed has no attempts key on its steps.
-jq 'del(.playbook_hash, .steps[].attempts)' "$f" >"$T/old-run.json" && mv "$T/old-run.json" "$f"
+# A run recorded before attempts existed has no attempts key on its steps, and
+# one from before issues no issues key.
+jq 'del(.playbook_hash, .steps[].attempts, .issues)' "$f" >"$T/old-run.json" && mv "$T/old-run.json" "$f"
+eq "status lists no issues for a run recorded before issues" "[]" "$("$K" status --json "$R2" | jq -c '.[0].issues')"
 (cd "$R2" && "$K" run step 1 doing)
+out=$(cd "$R2" && "$K" run issue add ANB-7 2>&1)
 eq "a run recorded before attempts starts recording them" "1" "$(jq '.steps[0].attempts | length' "$f")"
+eq "and one recorded before issues takes an issue, with no error" '|["ANB-7"]' "$out|$(jq -c .issues "$f")"
 (for _ in {1..60}; do (cd "$R2" && "$K" run step 1 doing && "$K" run step 1 "done") >/dev/null; done) &
 writer=$!
 torn=0
@@ -1128,6 +1136,23 @@ eq "a skip with a code and no note has a null reason" '["blocked",null]' "$(jq -
 eq "a run for a playbook with no file records a null hash" "null" "$(jq -r .playbook_hash "$f")"
 (cd "$R2" && "$K" run stop stopped >/dev/null)
 
+# A branch holding the team's id inside a longer word, another team's id, and
+# two of the team's ids in mixed case: the run lists only the first whole one.
+git -C "$R2" switch -q -c fix/xanb-9-abc-7-Anb-140-anb-141
+in_r2() { (cd "$R2" && "$K" "$@"); }
+in_r2 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+eq "a run starts with the first whole id of the repository's team in its branch, in capitals" '["ANB-140"]' "$(jq -c .issues "$f")"
+in_r2 run issue add abc-7
+eq "issue add takes any team's id, in capitals, after those listed" '["ANB-140","ABC-7"]' "$(jq -c .issues "$f")"
+inode=$(stat -c %i "$f")
+eq "adding a listed id again exits 0 and leaves status.json untouched" "0 $inode" "$(in_r2 run issue add Abc-7 && echo "$? $(stat -c %i "$f")")"
+out=$(in_r2 run issue add ANB140 2>&1) && rc=0 || rc=$?
+eq "a malformed id is refused, changing nothing" '1|keel: ANB140 is not an issue id, such as ABC-123|["ANB-140","ABC-7"]' "$rc|$out|$(jq -c .issues "$f")"
+in_r2 run pause </dev/null >/dev/null
+in_r2 run issue add ANB-150
+eq "a paused run takes an id and stays paused" '["ANB-140","ABC-7","ANB-150"] paused' "$(jq -c .issues "$f") $(jq -r .state "$f")"
+in_r2 run stop stopped >/dev/null
+
 # Steps from the playbook itself, and --next, in a tree of their own.
 create RN "$ACME" feature/run-next
 in_rn() { (cd "$RN" && "$K" "$@"); }
@@ -1152,6 +1177,29 @@ check "--next after doing is refused, by its own check" grep -qF "follows done o
 check "a playbook with no file needs --steps" grep -q "no playbook named no-such: give its steps with --steps" <<<"$(in_rn run start --playbook no-such --goal g --replace 2>&1)"
 refute "a replacing run with no steps is refused" in_rn run start --playbook bug-fix --goal g --steps "$T/empty-steps.md" --replace
 eq "before the run it would replace is archived" "issue active" "$(stn '.[0] | "\(.playbook) \(.state)"')"
+in_rn run stop stopped >/dev/null
+
+# ANB-158: a run's stage is its current step's, from the stage heading above
+# that step in the playbook, so a person reads where a run is at a glance.
+in_rn run start --playbook bug-fix --goal g >/dev/null
+eq "a bug-fix run on its reproduce step is understanding" "understanding" "$(stn '.[0].stage')"
+for n in 1 2 3; do in_rn run step "$n" "done" --next >/dev/null; done
+eq "and on its step that runs the repro again, checking" "checking" "$(stn '.[0].stage')"
+in_rn run start --playbook bug-fix --goal g --steps "$T/steps.md" --replace >/dev/null
+eq "a run from a steps file has a null stage, on the run and every step, though its playbook has them" '[null,[[true,null]]]' \
+  "$(stn '.[0] | [.stage, (.steps | map([has("stage"), .stage]) | unique)]')"
+# A playbook edit that drops or misspells a heading, or moves a step under the
+# wrong one, would leave a run with no stage or one that goes backwards.
+for f in "$ROOT"/method/playbooks/*.md; do
+  p=$(basename "$f" .md)
+  [[ "$p" == README ]] && continue
+  in_rn run start --playbook "$p" --goal g --replace >/dev/null
+  # The playbook's name is checked too, so a start that failed cannot pass on
+  # the run before it.
+  eq "every $p step has a stage, and its stages run in order" "$p true" \
+    "$(stn '["understanding","building","checking","shipping"] as $o
+      | .[0] | "\(.playbook) \([.steps[].stage as $s | $o | index($s)] | (all(. != null) and . == sort))"')"
+done
 in_rn run stop stopped >/dev/null
 
 section "contracts"
@@ -1241,7 +1289,32 @@ eq "a spent budget lets the failing turn end" "null" "$(jq -r .decision <<<"$out
 check "asking for a give-up write-up" grep -q "giveup.md" <<<"$(jq -r .systemMessage <<<"$out")"
 eq "and fails the run for its budget" "failed budget" "$(st3 '.[0] | "\(.state) \(.reason)"')"
 eq "closing the open attempt as ended" "ended" "$(st3 '.[0].steps[0].attempts[-1].state')"
-in_r3 run stop failed >/dev/null
+
+section "runs a tree's last lease left"
+# ANB-155: returning a tree does not end its run, so keel provision, which
+# treehouse runs on every new lease, archives the run the last lease left.
+leftover() { jq -r 'select(.note == "tree leased again") | "\(.state) \(.reason)"' "$RUNS/archive/${R3//[\/.]/-}"/*/status.json; }
+$K provision "$R3"
+eq "provision archives a run that ended on its own, keeping its state" "[]|failed budget" "$(in_r3 status --json .)|$(leftover)"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+in_r3 run pause </dev/null >/dev/null
+$K provision "$R3"
+eq "and a paused one as stopped" "[]|failed budget stopped null" "$(in_r3 status --json .)|$(leftover | paste -sd' ')"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+# A run whose status update fails in jq, so it cannot be archived.
+f3="$(in_r3 run dir)/status.json"
+jq '.steps[0].attempts = "x"' "$f3" >"$T/bad-run.json" && mv "$T/bad-run.json" "$f3"
+acme_config 'provision.run = "pwd >>.provisioned"'
+res=$($K provision "$R3" 2>&1 >/dev/null; echo "exit $?")
+eq "a run it cannot archive is named in one keel: line, and provisioning goes on" \
+  "keel: could not end the run left in $R3: jq: error|exit 0|$R3" \
+  "$(sed '$d' <<<"$res" | cut -c1-$((${#R3} + 47)) | paste -sd'#')|$(tail -1 <<<"$res")|$(cat "$R3/.provisioned" 2>/dev/null)"
+eq "leaving the run listed as it was, never archived still active" "active|failed budget stopped null" \
+  "$(st3 '.[0].state')|$(leftover | paste -sd' ')"
+jq '.steps[0].attempts = []' "$f3" >"$T/bad-run.json" && mv "$T/bad-run.json" "$f3"
+in_r3 run stop stopped >/dev/null
+acme_config
+rm "$R3/.provisioned"
 
 section "grants"
 # A clone of its own, and a contract per case. guard_why prints the reason git-guard gives, if any, and
@@ -1765,14 +1838,16 @@ rm -f "$T/stubs/gh"
 
 section "ship"
 # keel ship against a clone of acme's remote and a gh stub that lists the PRs
-# in $T/ship-prs.json and logs each pr create.
+# in $T/ship-prs.json, logs each pr create and keeps the body it reads on stdin,
+# and answers pr view from $T/ship-pr-view.json, failing when it is absent.
 SR="$T/work/acme/ship"
 git clone -q "$T/remotes/acme/app" "$SR"
 cat >"$T/stubs/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
 "pr list") cat "$T/ship-prs.json" ;;
-"pr create") printf '%s\n' "$*" >>"$T/ship-creates"; echo "https://github.test/acme/app/pull/7" ;;
+"pr create") printf '%s\n' "$*" >>"$T/ship-creates"; cat >"$T/ship-pr-body"; echo "https://github.test/acme/app/pull/7" ;;
+"pr view") cat "$T/ship-pr-view.json" 2>/dev/null || exit 1 ;;
 *) echo "gh stub: unexpected $*" >&2; exit 9 ;;
 esac
 STUB
@@ -1838,8 +1913,8 @@ jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s1",agent_
 printf 'The body.\n' >"$T/ship-body"
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "pr, with a pass for this code, pushes and opens the PR into the base" \
-  "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file $T/ship-body" \
-  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")"
+  "exit 0|opened|pass|https://github.test/acme/app/pull/7|$(git -C "$SR" rev-parse HEAD)|pr create --base develop --title Ship things --body-file -|The body." \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" .verify)|$(shipped "$res" .pr)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(cat "$T/ship-creates")|$(cat "$T/ship-pr-body")"
 eq "the new PR runs after.pr once, with {pr} filled in, and not after.push" "pr 7|pr 7 0 |echo pr 7 >>$T/after-log" \
   "$(cat "$T/after-log")|$(afters "$res")|$(shipped "$res" '.after[0].command')"
 rm "$T/after-log"
@@ -1895,7 +1970,7 @@ printf 'goal: g\ndone: false\ngrants: commit, push, draft-pr\n\nNotes.\n' >"$T/s
 jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s3",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
-  "exit 0|opened|pr create --draft --base develop --title Ship things --body-file $T/ship-body" \
+  "exit 0|opened|pr create --draft --base develop --title Ship things --body-file -" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
 eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
   "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
@@ -1925,6 +2000,78 @@ mkdir -p "$SR/dir" && echo g >"$SR/dir/g.txt"
 res=$(ks_ commit --files dir --message "$T/ship-msg")
 eq "a directory in --files exits 2, staging nothing" "exit 2|--files names a directory, dir: name each file this work touched|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" diff --cached --name-only)"
+# ANB-156, the journey: a run lists the issues it works on, from its branch,
+# from what keel ship commits and from keel run issue add, each once.
+git -C "$SR" switch -q -c feature/anb-140-export
+(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null)
+issues() { "$K" status --json "$SR" | jq -c '.[0].issues'; }
+echo h >"$SR/h.txt" && printf 'ANB-143 Fix the export timeout\n\nWhy.\n' >"$T/ship-msg-h"
+res=$(ks_ commit --files h.txt --message "$T/ship-msg-h")
+eq "a run on an issue's branch lists it, then the issue a ship commit's headline starts with" 'exit 0|["ANB-140","ANB-143"]' \
+  "$(tail -1 <<<"$res")|$(issues)"
+(cd "$SR" && "$K" run issue add ANB-144 && "$K" run issue add ANB-144 && "$K" run issue add ANB-144)
+eq "keel run issue add lists an issue once however often it runs" '["ANB-140","ANB-143","ANB-144"]' "$(issues)"
+echo h2 >"$SR/h2.txt" && printf 'ANB-1430x Tidy the export\n\nWhy.\n' >"$T/ship-msg-h2"
+res=$(ks_ commit --files h2.txt --message "$T/ship-msg-h2")
+eq "a headline whose id runs on into other characters adds no issue" 'exit 0|["ANB-140","ANB-143","ANB-144"]' "$(tail -1 <<<"$res")|$(issues)"
+# A run folder ship cannot write to, so recording the issue fails after the commit has landed.
+chmod a-w "$(cd "$SR" && "$K" run dir)"
+echo i >"$SR/i.txt" && printf 'ANB-145 Fix the import\n\nWhy.\n' >"$T/ship-msg-i"
+res=$(ks_ commit --files i.txt --message "$T/ship-msg-i" 2>&1)
+chmod u+w "$(cd "$SR" && "$K" run dir)"
+eq "a ship commit whose issue cannot be recorded still exits 0 as committed" 'exit 0|committed|ANB-145 Fix the import|["ANB-140","ANB-143","ANB-144"]' \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(git -C "$SR" log -1 --format=%s)|$(issues)"
+(cd "$SR" && "$K" run stop "done" >/dev/null)
+res=$(cd "$SR" && "$K" run issue add ANB-144 2>&1; echo "exit $?")
+eq "outside a run keel run issue add fails with no active run" "exit 1|keel: no active run in $SR" "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res")"
+# ANB-157, the journey: keel ship pr ends the body gh reads with one Fixes line
+# for each issue of the run, or starting a commit headline on the branch, that
+# the body does not link with one of Linear's magic words, so each moves with the PR.
+acme_config
+git -C "$SR" switch -q -c feature/anb-140-links origin/develop
+(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null && "$K" run issue add ANB-143)
+echo j >"$SR/j.txt" && printf 'Add the export\n\nWhy.\n' >"$T/ship-msg-j"
+ks_ commit --files j.txt --message "$T/ship-msg-j" >/dev/null
+links() { # links <body, printf %b>: the exit, the body gh read as JSON, the fixes fact, and the agent's file as JSON
+  printf '%b' "$1" >"$T/ship-links-body"
+  res=$(ks_ pr --skip-verify trial --title t --body "$T/ship-links-body")
+  echo "$(tail -1 <<<"$res")|$(jq -Rs . "$T/ship-pr-body")|$(shipped "$res" '.fixes // [] | join(",")')|$(jq -Rs . "$T/ship-links-body")"
+}
+eq "a run with ANB-140 and ANB-143 whose body links only ANB-140 opens a PR ending in Fixes ANB-143, the agent's file as it was" \
+  'exit 0|"Export rows.\n\nFixes ANB-140\n\nFixes ANB-143\n"|ANB-143|"Export rows.\n\nFixes ANB-140"' "$(links 'Export rows.\n\nFixes ANB-140')"
+eq "a body that only mentions the issues gets Fixes for both, since a bare id links nothing" \
+  'exit 0|"See ANB-140 and ANB-143.\n\nFixes ANB-140, ANB-143\n"|ANB-140,ANB-143|"See ANB-140 and ANB-143.\n"' "$(links 'See ANB-140 and ANB-143.\n')"
+eq "a body linking both in a lowercase list passes through unchanged" \
+  'exit 0|"closes anb-140 and ANB-143\n"||"closes anb-140 and ANB-143\n"' "$(links 'closes anb-140 and ANB-143\n')"
+eq "a deliberate Part of counts as linked, so it gets no Fixes" \
+  'exit 0|"Part of ANB-140, ANB-143\n"||"Part of ANB-140, ANB-143\n"' "$(links 'Part of ANB-140, ANB-143\n')"
+(cd "$SR" && "$K" run issue add ANB-14)
+eq "Fixes ANB-140 does not link ANB-14" \
+  'exit 0|"Fixes ANB-140, ANB-143\n\nFixes ANB-14\n"|ANB-14|"Fixes ANB-140, ANB-143\n"' "$(links 'Fixes ANB-140, ANB-143\n')"
+# Commits made outside keel ship, as an earlier run of a project build leaves
+# them: their headlines count only when an id starts them.
+git -C "$SR" commit -q --allow-empty -m "ANB-150 Add the import" && git -C "$SR" commit -q --allow-empty -m "Note ANB-151 in the docs"
+git -C "$SR" commit -q --allow-empty -m "ANB-150 Test the import"
+eq "an id starting earlier commits' headlines on the branch is added once, one mentioned later in a headline is not" \
+  'exit 0|"Fixes ANB-140, ANB-143 and ANB-14\n\nFixes ANB-150\n"|ANB-150|"Fixes ANB-140, ANB-143 and ANB-14\n"' "$(links 'Fixes ANB-140, ANB-143 and ANB-14\n')"
+# A push to the branch once its PR is open: gh pr view answers with the PR.
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop"}]' >"$T/ship-prs.json"
+unlinked() { # unlinked <file>: pushes a change to it, printing the exit, result and unlinked fact
+  echo "$1" >"$SR/$1" && printf 'Add %s\n\nWhy.\n' "$1" >"$T/ship-msg-$1"
+  res=$(ks_ push --files "$1" --message "$T/ship-msg-$1" --skip-verify trial)
+  echo "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(shipped "$res" '.unlinked // "none" | tostring')"
+}
+jq -n '{state: "OPEN", baseRefName: "develop", body: "Fixes ANB-140, ANB-14\n\nPart of ANB-150"}' >"$T/ship-pr-view.json"
+eq "a push to a branch whose open PR does not link every issue lists the rest under unlinked" \
+  'exit 0|pushed|["ANB-143"]' "$(unlinked k.txt)"
+jq '.state = "MERGED"' "$T/ship-pr-view.json" >"$T/ship-pr-view.tmp" && mv "$T/ship-pr-view.tmp" "$T/ship-pr-view.json"
+eq "but not when the branch's PR is no longer open" 'exit 0|pushed|none' "$(unlinked l.txt)"
+rm "$T/ship-pr-view.json"
+eq "and a gh that cannot read the PR adds nothing and leaves the push's exit alone" 'exit 0|pushed|none' "$(unlinked m.txt)"
+(cd "$SR" && "$K" run stop "done" >/dev/null)
+echo '[]' >"$T/ship-prs.json"
+eq "outside a run, pr still adds the ids starting the branch's headlines, but not the branch's own" \
+  'exit 0|"The body.\n\nFixes ANB-150\n"|ANB-150|"The body.\n"' "$(links 'The body.\n')"
 acme_config
 rm -f "$T/stubs/gh"
 
@@ -1959,7 +2106,11 @@ eq "held as keel:review-7, on no branch" "keel:review-7|HEAD" "$(holder "$ACME" 
 eq "and leaves the checkout it ran from as it was" "$checkout_was" "$(git -C "$ACME" status --porcelain=v2 --branch)"
 H2=$(pr_head "second push")
 jq --arg h "$H2" '.headRefOid = $h' "$T/gh/pr.json" >"$T/gh/pr2.json" && mv "$T/gh/pr2.json" "$T/gh/pr.json"
+(cd "$RV" && "$K" run start --playbook review --goal "Review PR 7." --steps "$T/steps.md" >/dev/null)
 eq "again, it moves the same tree to the PR's new head" "$RV $H2" "$(cd "$ACME" && "$K" review tree 7 2>/dev/null) $(git -C "$RV" rev-parse HEAD)"
+eq "and reprovisions it without ending the review's run in it, as keel provision would" "review active" \
+  "$("$K" status --json "$RV" | jq -r '.[0] | "\(.playbook) \(.state)"')"
+(cd "$RV" && "$K" run stop stopped >/dev/null)
 leased=$( (cd "$ACME" && treehouse status --json) | jq '[.[] | select(.status == "leased")] | length')
 jq '.isCrossRepository = true' "$T/gh/pr.json" >"$T/gh/fork.json" && cp "$T/gh/pr.json" "$T/gh/same.json" && cp "$T/gh/fork.json" "$T/gh/pr.json"
 res=$(cd "$ACME" && "$K" review tree 7 2>&1 >/dev/null; echo "exit $?")
@@ -2787,5 +2938,30 @@ eq "step 4 prints treetop's lines to change: hooks on keel, sessions from ~/.cla
 printf '%s\n' 'export EDITOR=vi' "$keel_zsh" >"$HOME/.zshrc"
 sed -i -e 's/"harness"/"keel"/' -e 's/^config_dirs = .*/config_dirs = ["~\/.claude"]/' "$HOME/.config/treetop/config.toml"
 check "--global --check passes once the printed lines are changed" G --check
+
+section "a tree leased again"
+# ANB-155: a tree handed to a new lease holds no run from the last one, even
+# when that lease returned it with its run still going. Driven through real
+# treehouse leases under the treehouse config the switch linked, whose
+# post_create runs keel provision, in a repository with a pool of its own so
+# the second lease can only get the same tree.
+make_origin "$T/remotes/lease/app"
+make_clone "$T/remotes/lease/app" "$T/work/lease/app"
+LA="$T/work/lease/app"
+lease() { (cd "$LA" && treehouse get --lease --lease-holder "keel:$1" --branch "$1" 2>/dev/null); }
+KL="$HOME/.local/bin/keel"
+start_in() { (cd "$1" && "$KL" run start --playbook issue --goal "$2"); }
+L1=$(lease feature/first)
+start_in "$L1" "The first lease's work." >/dev/null
+(cd "$LA" && treehouse return "$L1" >/dev/null 2>&1)
+eq "the tree goes back to the pool with its run still listed" "available|active" \
+  "$(lease_status "$LA" "$L1")|$("$KL" status --json "$L1" | jq -r '.[0].state')"
+L2=$(lease feature/second)
+eq "the next lease gets that same tree" "$L1" "$L2"
+eq "and keel status lists no run for it" "[]" "$("$KL" status --json "$L2")"
+check "so a run starts there" start_in "$L2" "The second lease's work."
+eq "the last lease's run is archived as stopped, noted tree leased again" "stopped|tree leased again|The first lease's work." \
+  "$(jq -r 'select(.goal | startswith("The first")) | [.state, .note, .goal] | join("|")' "$HOME/.local/state/keel/runs/archive/${L2//[\/.]/-}"/*/status.json)"
+(cd "$L2" && "$KL" run stop stopped >/dev/null)
 
 summary

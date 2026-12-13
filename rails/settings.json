@@ -57,6 +57,7 @@
       "Bash(git mktree:*)",
       "Bash(git update-ref refs/heads/feature/* * *)",
       "Bash(git update-ref refs/heads/fix/* * *)",
+      "Bash(git update-ref refs/heads/chore/* * *)",
       "Bash(git branch -m:*)"
     ],
     "deny": [
