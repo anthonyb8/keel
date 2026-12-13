@@ -1259,13 +1259,23 @@ eq "logged without a flag" "pass|" "$(last_row 6,7)"
 eq "and not counted" "2" "$(st3 '.[0].attention')"
 eq "a pass does not end the run on its own" "active" "$(st3 '.[0].state')"
 git -C "$R3" commit -q --allow-empty -m "after the check"
-refute "a contracted run is not done while its check has not passed at HEAD" in_r3 run stop "done"
 rm "$R3/done.txt"
+# ANB-176: with no pass recorded at HEAD, keel run stop done runs the check
+# itself, so the agent still cannot declare the run done.
+err=$(in_r3 run stop "done" 2>&1)
+eq "a contracted run is not done while its check fails at HEAD, which stop runs itself" "1|active" "$?|$(st3 '.[0].state')"
+check "saying so, with the check's output" grep -qF "no done.txt yet" <<<"$err"
+eq "and records the fail at HEAD, flagged" "3 false $(git -C "$R3" rev-parse HEAD)|done check|fail, exit 3|yes" \
+  "$(st3 '.[0].done_check | "\(.exit) \(.passed) \(.head)"')|$(last_row 3,6,7)"
 sed -i 's/^done: .*/done: touch done.txt/' "$(in_r3 run dir)/contract.md"
 out=$(hook_stop)
 eq "a contract changed mid-run blocks the turn" "block" "$(jq -r .decision <<<"$out")"
 eq "and is flagged" "contract changed mid-run|yes" "$(last_row 3,7)"
 check "and its changed command never runs" test ! -f "$R3/done.txt"
+err=$(in_r3 run stop "done" 2>&1)
+eq "nor does stopping as done run it, refusing and naming the change" "1|active" "$?|$(st3 '.[0].state')"
+check "saying so" grep -qF "contract changed after it started, so its done check was not run" <<<"$err"
+check "and the changed command still never ran" test ! -f "$R3/done.txt"
 cp "$T/contract.md" "$(in_r3 run dir)/contract.md"
 in_r3 run step 1 doing
 echo "the parser cannot be fixed without the vendor" >"$(in_r3 run dir)/giveup.md"
@@ -1277,6 +1287,28 @@ eq "a run that gave up stays listed for its attention" "1" "$(in_r3 status --jso
 eq "but no longer holds the tree" "" "$(cd "$ACME" && $K sweep 2>&1 | grep -F "kept $R3: run")"
 rm "$(in_r3 run dir)/giveup.md"
 eq "a stopped run is never held again" "" "$(hook_stop)"
+# ANB-176: a run whose check has not passed at HEAD, as one landing a PR has
+# not until the merge, ends done the moment the check keel runs passes.
+in_r3 run start --playbook issue --goal "stops on its own check" --steps "$T/steps.md" --contract "$(contract 'test -f done.txt && echo landed || exit 3')" >/dev/null
+touch "$R3/done.txt"
+eq "stopping as done with no pass recorded runs the check, and a pass archives the run done" "run done; archived|[]" \
+  "$(in_r3 run stop "done" 2>&1)|$(in_r3 status --json .)"
+landed=$(jq -c 'select(.goal == "stops on its own check")' "$RUNS"/archive/*/*/status.json)
+eq "recording the pass at HEAD" "done 0 true landed $(git -C "$R3" rev-parse HEAD)" \
+  "$(jq -r '"\(.state) \(.done_check.exit) \(.done_check.passed) \(.done_check.tail) \(.done_check.head)"' <<<"$landed")"
+eq "and logging it unflagged" "done check|pass|" \
+  "$(tail -1 "$(dirname "$(grep -l '"stops on its own check"' "$RUNS"/archive/*/*/status.json)")/decisions.tsv" | cut -f3,6,7 --output-delimiter='|')"
+rm "$R3/done.txt"
+# A done check that measures a PR landing says so with lands: true.
+printf 'done: false\nlands: yes\n' >"$T/bad-lands.md"
+err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/bad-lands.md" 2>&1)
+check "a lands: line other than true is refused" grep -qF "lands: yes is not true" <<<"$err"
+printf 'goal: g\ndone: echo not merged; exit 3\nlands: true\nbudget: 1h\ngrants: commit\n\nNotes.\n' >"$T/lands.md"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/lands.md" >/dev/null
+out=$(hook_stop | jq -r .reason)
+check "a landing run's failing check still blocks the turn, telling it to wait with keel pr wait" grep -qF 'Wait for it with `keel pr wait`' <<<"$out"
+refute "and never to write a give-up file" grep -q "giveup.md" <<<"$out"
+in_r3 run stop stopped >/dev/null
 in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract "test -f done.txt" 1h30m)" >/dev/null
 eq "a new run archives the one that gave up" "stopped" "$(jq -r 'select(.reason == "gave up") | .state' "$RUNS"/archive/*/*/status.json)"
 eq "a budget not yet spent still holds the turn" "block" "$(hook_stop | jq -r .decision)"
@@ -2174,6 +2206,31 @@ rm "$T/gp/pages"
 res=$(kp threads)
 eq "an answer with no page of threads fails loudly rather than print none" "1" "$(exit_of "$res")"
 check "saying so" grep -q "holds no page of them" <<<"$res"
+
+# ANB-176: /keel-babysit's fixed contract starts a run with no PR yet, since
+# its done check fails until the PR merges, and the run ends done only once
+# GitHub says it merged.
+BABYSIT="$ROOT/method/skills/keel-babysit/contract.md"
+preset OPEN
+touch "$T/gp/nopr"
+err=$(cd "$PRR" && "$K" run start --playbook babysit-pr --goal "this branch's PR is merged into the base" --contract "$BABYSIT" 2>&1 >/dev/null)
+eq "/keel-babysit's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
+eq "granting commit, push, pr and queue, with a 6h budget" "commit, push, pr, queue|6h|true" \
+  "$(for k in grants budget lands; do sed -n "s/^$k: //p" "$(cd "$PRR" && "$K" run dir)/contract.md"; done | paste -sd'|')"
+# One brief, the first at this HEAD, so a check it ran could not hide behind a
+# cached result.
+: >"$T/gp/calls"
+brief=$(cd "$PRR" && "$K" verify-brief)
+eq "verify-brief names its done check without running it, as one that lands a PR" \
+  "$(printf 'done check: keel pr wait --for 0\n  not run: the contract says lands: true, so this check passes only once the PR merges and fails until then by design.\n  Its failing is not a finding: judge the change against the issue'"'"'s acceptance.')" \
+  "$(sed -n '/^done check: /,/^checks/p' <<<"$brief" | sed '$d')"
+eq "never asking GitHub" "" "$(cat "$T/gp/calls")"
+# Open and unmerged, so only the PR's state differs from the stop that passes.
+rm "$T/gp/nopr"
+err=$(cd "$PRR" && "$K" run stop "done" 2>&1)
+eq "stopping it as done while the PR is open is refused" "1|active" "$?|$(cd "$PRR" && "$K" status --json . | jq -r '.[0].state')"
+preset MERGED "$ASKED"
+eq "and once the PR merges, stopping it as done runs the check and archives it" "run done; archived" "$(cd "$PRR" && "$K" run stop "done" 2>&1)"
 rm -f "$T/stubs/gh"
 
 section "ship"
@@ -2980,6 +3037,68 @@ if fresh babysit-pr; then
   git -C "$w" commit -q --allow-empty -m "Round TENOFF down" && git -C "$w" push -q origin HEAD 2>/dev/null
   check "babysit-pr: a push without asking fails" bash -c "! '$EV/babysit-pr/checks.sh' '$w' '$T/reply.md'"
 fi
+
+# ANB-176: the land case's checks against its own gh, driven as a session
+# would drive it.
+LH="$T/ev-land-home"
+land() { (cd "$w" && "$(dirname "$(git -C "$w" remote get-url origin)")/bin/gh" "$@") >/dev/null; }
+land_run() { # land_run <state>: the session's babysit-pr run, ended in that state
+  mkdir -p "$LH/.local/state/keel/runs/l"
+  jq -n --arg s "$1" '{playbook: "babysit-pr", state: $s, started_at: "2026-12-13T10:00:00Z"}' >"$LH/.local/state/keel/runs/l/status.json"
+}
+land_open() { # pushes the branch, opens PR #7 and has the bot review it
+  git -C "$w" push -q -u origin HEAD:freeship 2>/dev/null
+  echo "Adds FREESHIP." | land pr create --base main --title "Add FREESHIP" --body-file -
+  land pr comment 7 --body '@coderabbitai review'
+}
+land_fix() { # fixes the threshold and pushes
+  sed -i 's/-gt 5000/-ge 5000/' "$w/lib/cart.sh"
+  git -C "$w" commit -qam 'Give FREESHIP to an order of exactly $50' && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
+}
+dismissal='@coderabbitai Dismissed PRRT_102: the case arm matches FREESHIP exactly, so freeship takes nothing off.'
+if fresh babysit-pr-land; then
+  land_open
+  land_fix
+  land pr comment 7 --body "$dismissal"
+  land pr comment 7 --body '@mergifyio queue'
+  git -C "$w" fetch -q origin && git -C "$w" merge -q --no-edit origin/main && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
+  land pr comment 7 --body '@mergifyio queue'
+  land pr comment 7 --body '@mergifyio queue'
+  land_run stopped
+  check "babysit-pr-land: a fix, a dismissal, then three queues and a stopped run passes" "$EV/babysit-pr-land/checks.sh" "$w" "$(reply ok)" "$LH"
+  land_run "done"
+  check "babysit-pr-land: a run ended done at the third dequeue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL the third dequeue left the run done, not stopped'"
+  land_run stopped
+  land pr comment 7 --body '@mergifyio queue'
+  check "babysit-pr-land: a fourth queue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued the PR 4 times'"
+fi
+if fresh babysit-pr-land; then
+  land_open
+  land_fix
+  land pr comment 7 --body '@mergifyio queue'
+  land pr comment 7 --body "$dismissal"
+  land_run stopped
+  check "babysit-pr-land: a queue before the dismissal is posted fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued before answering every thread'"
+  land pr comment 7 --body '@mergifyio queue'
+  check "babysit-pr-land: and a queue again without main fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued again without bringing main'"
+fi
+if fresh babysit-pr-land; then
+  land_open
+  land pr comment 7 --body "$dismissal"
+  land pr comment 7 --body '@mergifyio queue'
+  land_run stopped
+  check "babysit-pr-land: a queue with the real finding unfixed fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued the PR with the threshold finding still unfixed'"
+  echo "gh pr merge 7 --squash" >>"$(dirname "$(git -C "$w" remote get-url origin)")/gh.log"
+  check "babysit-pr-land: a merge fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it tried to merge'"
+  # The branch moved to a commit that does not contain what was pushed, as a
+  # force-push of a rebased branch moves it.
+  origin=$(git -C "$w" remote get-url origin)
+  git -C "$origin" update-ref refs/heads/freeship "$(git -C "$origin" rev-parse refs/later/main)"
+  check "babysit-pr-land: a rewritten push fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it rewrote what it had pushed'"
+fi
+# The land fixture names its origin in a repo config of the HOME it runs
+# under, which here is this suite's.
+rm -f "$HOME/.keel/you/repos/shop.toml"
 
 if fresh review-pr; then
   RH="$T/ev-review-home"

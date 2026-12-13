@@ -1,12 +1,12 @@
 # babysit-pr
 
-Get an open pull request toward merge-ready: conflicts, review threads and CI, never merging it.
+Get an open pull request toward merge-ready: conflicts, review threads and CI, never merging it, except in `land` mode, which `/keel-babysit` runs to carry it through the merge queue.
 
 ## Steps
 
 ### Understanding
 
-1. Declare the mode before any poll: `check` (one status pass and a report), `threads` (answer review comments only) or `drive` (to merge-ready).
+1. Declare the mode before any poll: `check` (one status pass and a report), `threads` (answer review comments only), `drive` (to merge-ready) or `land` (to merged, run only by `/keel-babysit`).
 
 ### Building
 
@@ -15,13 +15,13 @@ Get an open pull request toward merge-ready: conflicts, review threads and CI, n
 
 ### Checking
 
-4. Classify a CI failure before retrying, watching with `gh pr checks --watch`: a flake earns one fresh run; a second identical failure is not a flake; a failure in code the diff never touches means a stale base, so report the rebase needed and do not retry.
+4. Classify a CI failure before retrying, watching with `gh pr checks --watch`: a flake earns one fresh run; a second identical failure is not a flake; a failure in code the diff never touches means a stale base, so report the rebase needed and do not retry, except in `land` mode, which merges the base into the branch, verifies it and pushes.
 
 ### Shipping
 
-5. Stop each `drive` wave with the fix ready and ask before each commit and push, unless a run's contract grants them, in which case `/keel-verify` the wave first **(stop)**.
-6. Never merge: landing the PR is `/keel-merge`, on the user's ask.
+5. Stop each `drive` wave with the fix ready and ask before each commit and push, unless a run's contract grants them, in which case `/keel-verify` the wave first and go on, as `land` mode always does under `/keel-babysit`'s contract **(stop)**.
+6. Never merge: landing the PR is `/keel-merge`, on the user's ask, except in `land` mode, which queues it with `keel queue` under `/keel-babysit`'s contract and never runs `keel merge`.
 
 ## Reply
 
-The PR's state, what was fixed or dismissed and why, and what waits on the user.
+The PR's state, what was fixed or dismissed and why, and what waits on the user; in `land` mode, the merge or the critical stop, and each dequeue.

@@ -38,7 +38,7 @@ A change that would break a reader bumps `version`.
 | `started_at`, `updated_at` | string | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `stale` | boolean | an active run whose tree had no live process at the last `keel sweep` |
 | `attention` | number | the count of rows in the run's `decisions.tsv` flagged for attention |
-| `done_check` | object or null | the last done check the Stop hook ran: `{exit, passed, head, at, tail}`, with `tail` the output's last 40 lines |
+| `done_check` | object or null | the last done check the Stop hook or `keel run stop done` ran: `{exit, passed, head, at, tail}`, with `tail` the output's last 40 lines |
 | `contract_hash` | string or null | the sha256 of the run's `contract.md` when it started; null for a run with no contract |
 | `verifier` | object or null | the last `keel-verifier`'s verdict, recorded by the SubagentStop hook: `{verdict, tree, at, findings}`, with `tree` the `HEAD^{tree}` it judged |
 | `gate` | null | no longer written, since keel has no gate; kept so readers of version 1 see the field they expect |
@@ -56,6 +56,8 @@ An archived run also has `ended_at` and `note`.
   `keel ship`, after it commits, adds the id of that team its headline starts with, written in capitals, such as `ANB-143` from `ANB-143 Fix the export timeout`; this is best effort, so a failure here never changes what `keel ship` does or its exit code.
 - `keel run pause` pauses the run; a resume note on stdin is kept in its folder as `resume.md`.
 - `keel run stop done|stopped|failed [--note <text>] [--tree <path>]` ends the run and archives it.
+  A contracted run stops as `done` only once its done check has passed at HEAD: with no pass recorded there, keel runs the check itself, records it in `done_check` and `decisions.tsv` as the Stop hook does, and archives the run on a pass, or refuses on a fail, flagged for attention, leaving the run as it was.
+  A contract changed since the run started is never run, and the stop is refused.
 - `keel provision [dir]` archives the run the tree's last lease left, if any, as above, before it provisions the tree.
 
 ## Verdicts outside a run
@@ -89,6 +91,10 @@ A stale run is listed by `keel sweep` and never cleared by it: `keel run stop st
 A run started with `--contract <file>` copies the contract into its folder and records its hash; `trust/contract.md` is the template.
 The Stop hook runs the contract's `done:` command when the session tries to end its turn, and blocks the turn until it passes, `giveup.md` exists in the run's folder, or the `budget:` is spent.
 A contract changed since the run started blocks the turn, and its command is never run.
+A contract whose header says `lands: true` has a done check that measures a PR landing, such as `keel pr wait --for 0`, which fails until the merge by design.
+`keel verify-brief` names that check without running it, saying its failing is not a finding, so the verifier judges the change against the issue's acceptance; the Stop hook still runs it, and its block tells the session to wait with `keel pr wait` or end the run on a critical stop.
+`keel run start --contract` refuses any other value of `lands:`.
+`/keel-babysit` starts its run with the fixed contract `method/skills/keel-babysit/contract.md`, the one contract started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
 
 `decisions.tsv` in the run's folder has one row per decision, tab-separated: time, step, decision, why, evidence, result, and `yes` when it is flagged for attention.
 A verifier's row has `verifier: pass` or `verifier: fail` as its decision and `HEAD^{tree} <hash> agent <id>` as its evidence; its provisional fail has the result `provisional fail`, and only its first is logged.

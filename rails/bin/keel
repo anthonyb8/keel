@@ -1384,7 +1384,7 @@ run_archive() { # run_archive <run dir> <state> <note>
 }
 
 run_stop() {
-  local state="${1:-}" note="" tree="" dir
+  local state="${1:-}" note="" tree="" dir run_tree head done_cmd out code
   case "$state" in
   done | stopped | failed) shift ;;
   *) die "usage: keel run stop done|stopped|failed [--note <text>] [--tree <path>]" ;;
@@ -1398,12 +1398,27 @@ run_stop() {
   done
   dir=$(held_run_dir "$tree" any) || exit 1
   # A contracted run is done only when its done check has passed on the code
-  # as it stands, which the Stop hook records as the turn ends; the agent
-  # cannot declare it done first.
-  if [[ "$state" == "done" && "$(jq -r '.contract_hash // ""' "$dir/status.json")" != "" ]] &&
-    ! jq -e --arg head "$(git -C "$(jq -r .tree "$dir/status.json")" rev-parse HEAD 2>/dev/null)" \
-      '.done_check.passed == true and .done_check.head == $head' "$dir/status.json" >/dev/null; then
-    die "this run's done check has not passed at HEAD, so it is not done: end your turn and the Stop hook runs it, or stop the run as stopped or failed"
+  # as it stands. With no pass recorded at HEAD, keel runs the check itself and
+  # records it as the Stop hook does, so a run that lands a PR can end the
+  # moment it merges; the agent still cannot declare it done.
+  if [[ "$state" == "done" && "$(jq -r '.contract_hash // ""' "$dir/status.json")" != "" ]]; then
+    run_tree=$(jq -r .tree "$dir/status.json")
+    head=$(git -C "$run_tree" rev-parse HEAD 2>/dev/null || true)
+    if ! jq -e --arg head "$head" '.done_check.passed == true and .done_check.head == $head' "$dir/status.json" >/dev/null; then
+      ! contract_changed "$dir" || die "this run's contract changed after it started, so its done check was not run and it is not done: put the contract back as approved, or stop the run as stopped or failed"
+      done_cmd=$(contract_field "$dir/contract.md" "done")
+      out=$(run_done_check "$run_tree" "$done_cmd")
+      code=$(head -1 <<<"$out")
+      out=$(tail -n +2 <<<"$out")
+      run_update "$dir" '.done_check = {exit: $code, passed: ($code == 0), head: $head, at: $now, tail: $tail}' \
+        --argjson code "$code" --arg head "$head" --arg tail "$out"
+      if [[ "$code" != 0 ]]; then
+        log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "fail, exit $code" yes
+        die "this run's done check \`$done_cmd\` fails at HEAD (exit $code), so it is not done: keep going, or stop the run as stopped or failed${out:+
+$out}"
+      fi
+      log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "pass" ""
+    fi
   fi
   run_archive "$dir" "$state" "$note"
   echo "run $state; archived"
@@ -1569,7 +1584,17 @@ contract_check() {
     *) die "grants: $g is not none, or one of commit, push, draft-pr, pr, queue" ;;
     esac
   done
+  case "$(contract_field "$file" lands)" in
+  "" | true) ;;
+  *) die "lands: $(contract_field "$file" lands) is not true; leave the line out when the done check does not wait on a PR landing" ;;
+  esac
   echo "$done_cmd"
+}
+
+# Whether the run's contract says its done check measures a PR landing, such
+# as `keel pr wait --for 0`, which fails by design until the merge.
+contract_lands() { # contract_lands <contract file>
+  [[ "$(contract_field "$1" lands)" == true ]]
 }
 
 # Runs the done command from the tree's root with a timeout; prints its exit
@@ -1618,7 +1643,7 @@ run_decide() {
 # or the budget is spent; otherwise it is blocked with the failing output. A
 # contract changed since the run started is never run.
 hook_stop() {
-  local input cwd tree dir done_cmd code out tail budget started elapsed
+  local input cwd tree dir done_cmd code out tail budget started elapsed why
   input=$(cat)
   cwd=$(jq -r .cwd <<<"$input")
   tree=$(tree_of "$cwd" 2>/dev/null) || return 0
@@ -1655,12 +1680,27 @@ hook_stop() {
     started=$(date -d "$(jq -r .started_at "$dir/status.json")" +%s)
     elapsed=$(($(date +%s) - started))
     if ((elapsed >= $(budget_seconds "$budget"))); then
-      log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; giveup.md asked for" yes
+      # A run that lands a PR reports instead of writing a give-up file.
+      if contract_lands "$dir/contract.md"; then
+        why="Report where it got to and why the PR has not merged."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; a report asked for" yes
+      else
+        why="Write $dir/giveup.md saying where it got to and why it is stuck."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; giveup.md asked for" yes
+      fi
       run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("ended") | .state = "failed" | .reason = "budget"'
-      jq -n --arg r "The run's budget of $budget is spent and the done check still fails, so the run has failed. Write $dir/giveup.md saying where it got to and why it is stuck." \
+      jq -n --arg r "The run's budget of $budget is spent and the done check still fails, so the run has failed. $why" \
         '{systemMessage: $r}'
       return 0
     fi
+  fi
+  # A run that lands a PR waits for the merge in a call of its own, and ends on
+  # a critical stop with `keel run stop stopped`, not a give-up file.
+  if contract_lands "$dir/contract.md"; then
+    jq -n --arg r "The done check \`$done_cmd\` fails (exit $code), since the PR has not merged: $tail
+
+Wait for it with \`keel pr wait\` in a Bash call of its own, rather than ending the turn, or on a critical stop log it with \`keel run decide ... --attention\` and end the run with \`keel run stop stopped --note <why>\`." '{decision: "block", reason: $r}'
+    return 0
   fi
   jq -n --arg r "The done check \`$done_cmd\` fails (exit $code): $tail
 
@@ -1881,7 +1921,13 @@ verify_brief() {
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
     done_cmd=$(contract_field "$dir/contract.md" "done")
   fi
-  if [[ -n "$done_cmd" ]]; then
+  if [[ -n "$done_cmd" ]] && contract_lands "$dir/contract.md"; then
+    # It reads GitHub, not the code, so it is neither run nor cached here.
+    echo "done check: $done_cmd"
+    echo "  not run: the contract says lands: true, so this check passes only once the PR merges and fails until then by design."
+    echo "  Its failing is not a finding: judge the change against the issue's acceptance."
+    BRIEF_SUMMARY+=("done check: not run, since the contract lands a PR")
+  elif [[ -n "$done_cmd" ]]; then
     brief_check "done check" "$done_cmd" "$tree" "$code" "$dirty"
   else
     echo "done check: none"

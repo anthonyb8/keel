@@ -6,7 +6,9 @@ grants: <what the run may do without asking: none, or any of commit, push, draft
 
 The lines above are the contract; the Stop hook reads them, and changing them mid-run blocks the turn.
 Free notes go here, below the blank line: the scope, what is out, and anything the run should know.
+A done check that measures a PR landing, such as `keel pr wait --for 0`, fails until the merge by design: add `lands: true` to the lines above, so `keel verify-brief` does not run it and the verifier judges the change against the issue's acceptance instead.
 
 Draft it from the user's prompt and stop for their approval before starting the run: approving it is their ask for exactly what its grants cover, and nothing else.
+The one contract started without that stop is `/keel-babysit`'s fixed contract, `method/skills/keel-babysit/contract.md`, since invoking `/keel-babysit` is the ask.
 Start it with `keel run start --playbook <name> --goal "<goal>" --contract <this file>`.
 A done check that already passes is refused, since it could never tell the work is done.
