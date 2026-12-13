@@ -166,9 +166,10 @@ def deny(reason):
 
 
 # Grants. In a tree with an active contracted run, the run's contract says
-# what may leave the machine: `commit`, `push` and `draft-pr`, each in one
-# narrow form, and a push or PR only once a passing verifier is recorded
-# against the tree being sent. Outside a run nothing here applies.
+# what may leave the machine: `commit`, `push`, and `draft-pr` or `pr`, each in
+# one narrow form, and a push or PR only once a passing verifier is recorded
+# against the tree being sent. `pr` also allows a PR that is not a draft.
+# Outside a run nothing here applies.
 #
 # Inside a run the guard parses strictly and refuses what it cannot place: a
 # git call aimed elsewhere by GIT_DIR or --git-dir, a gh alias or extension,
@@ -330,10 +331,10 @@ def check_gh(keel, run, directory, words, text):
         return run_refusal(keel, run, text, "a run never retargets a PR")
     if sub != "create":
         return None
-    if "draft-pr" not in run["grants"]:
-        return run_refusal(keel, run, text, "the contract does not grant `draft-pr`")
-    if "--draft" not in args and "-d" not in args:
-        return run_refusal(keel, run, text, "a run opens only draft PRs: add --draft")
+    if "pr" not in run["grants"] and "draft-pr" not in run["grants"]:
+        return run_refusal(keel, run, text, "the contract does not grant `draft-pr` or `pr`")
+    if "pr" not in run["grants"] and "--draft" not in args and "-d" not in args:
+        return run_refusal(keel, run, text, "a run without the `pr` grant opens only draft PRs: add --draft")
     if flag_value(args, "--head", "-H") or flag_value(args, "--repo", "-R") or any(w in GH_VALUED for w in words[2:3]):
         return run_refusal(keel, run, text, "a run's PR is from its own branch, in its own repository: drop --head and --repo")
     base = flag_value(args, "--base", "-B")

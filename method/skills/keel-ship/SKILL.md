@@ -51,7 +51,7 @@ A skip is `--skip-verify "<why>"`, which the output names; a contracted run cann
 ## 4. Open the PR
 
 Fill the project's PR template as VOICE.md describes, adding nothing to it, and write it to a file under the job's temp directory; in a project build, the title names the project and the body names every issue the branch built, each with its commit.
-`keel ship pr --title "<headline>" --body <file>` pushes and opens it, as a draft in a contracted run.
+`keel ship pr --title "<headline>" --body <file>` pushes and opens it, as a draft in a contracted run unless its contract grants `pr`.
 It adds a `Fixes` line itself for each issue of the run or the branch's commits the body does not link, and lists them under `fixes`.
 When the branch already has an open PR into the base it pushes and prints that PR's URL, and editing its title or body is a separate ask.
 When a push lists issues under `unlinked`, tell the user the open PR does not link them yet and offer the edit; do not make it.

@@ -100,6 +100,9 @@ In a tree with an active contracted run, git-guard holds commits, pushes and PRs
 `commit` allows `git commit` on the run's branch (never `--amend`), and `git commit-tree` and `git update-ref refs/heads/<run branch>`.
 `push` allows only `git push -u origin HEAD:<run branch>`, never forced, never a protected branch.
 `draft-pr` allows only `gh pr create --draft --base <the base>`.
+`pr` allows `gh pr create --base <the base>`, with or without `--draft`, and with both granted `pr` wins.
+`pr` also runs the repo config's after-commands on every push and PR in the run, as `keel ship` runs them outside one; each still goes to git-guard first.
+git-guard does not itself gate `gh pr comment`, the form an after-command such as asking a review bot to look again usually takes.
 A push or PR also needs a passing `verifier` recorded against the `HEAD^{tree}` being sent, so a commit that leaves the tree unchanged keeps it, and any code change needs it again.
 `gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants.
 Each refusal is logged to `decisions.tsv`, flagged for attention.

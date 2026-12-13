@@ -1547,8 +1547,8 @@ contract_check() {
   grants=$(contract_field "$file" grants)
   for g in ${grants//,/ }; do
     case "$g" in
-    none | commit | push | draft-pr) ;;
-    *) die "grants: $g is not none, or one of commit, push, draft-pr" ;;
+    none | commit | push | draft-pr | pr) ;;
+    *) die "grants: $g is not none, or one of commit, push, draft-pr, pr" ;;
     esac
   done
   echo "$done_cmd"
@@ -1962,18 +1962,18 @@ ship_guard() { # ship_guard <tree> <command...>: asks git-guard about the comman
 # An after-command runs once the push or the PR it follows has landed, so it
 # can never undo either: its result goes into the facts and keel ship still
 # succeeds. git-guard sees the command as it will run, and a refusal, or a
-# git-guard that fails, runs nothing. A contract's grants never cover one, so
-# inside a contracted run it is only reported.
+# git-guard that fails, runs nothing. Inside a contracted run only the `pr`
+# grant covers one, so in a run without it it is only reported.
 AFTER_TIMEOUT=120
 
-ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <contracted: true|false>
+ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <skip: true in a contracted run without `pr`>
   local cmd why result entry
   cmd=${2//'{pr}'/"$(printf '%q' "$3")"}
   entry=$(jq -cn --arg on "$1" --arg c "$cmd" --arg pr "$3" '{on: $on, command: $c, pr: ($pr | tonumber? // $pr)}')
   if [[ ! "$3" =~ ^[0-9]+$ ]]; then
     entry=$(jq -c '.skipped = "keel could not tell the PR number from gh"' <<<"$entry")
   elif [[ "$5" == true ]]; then
-    entry=$(jq -c '.skipped = "a contracted run, whose grants never cover an after-command"' <<<"$entry")
+    entry=$(jq -c '.skipped = "a contracted run that does not grant `pr`, which alone covers an after-command"' <<<"$entry")
   elif ! why=$(guard_why "$4" "$cmd"); then
     entry=$(jq -c '.refused = "git-guard failed on it"' <<<"$entry")
   elif [[ -n "$why" ]]; then
@@ -2045,7 +2045,7 @@ ship_unlinked_fact() { # ship_unlinked_fact <tree> <PR url or branch>
 
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
-  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
+  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false pr_run=false draft_only=false g sha out staged extra base="" prs='[]' open="" url f
   local after_push="" after_pr="" n missing=""
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
@@ -2081,6 +2081,12 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   if grep -qxF "$branch" <<<"$protected"; then ship_ask "$branch is protected: nothing ships from it"; fi
   dir=$(run_dir "$tree")
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then contracted=true; fi
+  # A run granting `pr` opens a ready PR and runs the after-commands; any other
+  # contracted run opens a draft and only reports them.
+  if [[ "$contracted" == true ]]; then
+    for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != pr ]] || pr_run=true; done
+    [[ "$pr_run" == true ]] || draft_only=true
+  fi
   [[ "$contracted" == false || -z "$skip" ]] || ship_ask "a contracted run cannot skip verifying"
   [[ "$verb" == commit ]] || git -C "$tree" remote get-url origin >/dev/null 2>&1 || ship_ask "the repository has no origin to push to"
   # The after-commands are read before anything is committed or pushed, so a
@@ -2096,13 +2102,26 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
     [[ -n "$base" ]] || ship_ask "neither the repo config nor origin names a base for the PR"
     ship_fact base "$(jq -R . <<<"$base")"
-    prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName) || die "gh could not list PRs from $branch"
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
     ship_fact prs "$prs"
     open=$(jq -r --arg b "$base" '[.[] | select(.state == "OPEN" and .baseRefName == $b)][0].url // empty' <<<"$prs")
     if [[ -z "$open" ]]; then
       [[ "$prs" == "[]" ]] || ship_ask "$branch already has a closed, merged or differently based PR"
       [[ -n "$title" && -n "$body" ]] || die "$usage"
       [[ -f "$body" ]] || die "no such body file: $body"
+    fi
+  fi
+  # after.push runs for each PR open from the branch, so for push they are
+  # listed before anything is committed or pushed; pr listed them above.
+  if [[ "$verb" == push && (-n "$after_push" || "$pr_run" == true) ]]; then
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
+  fi
+  # A run that may open a ready PR still cannot mark a draft ready, so a draft
+  # open into the base stops it before anything is committed or pushed.
+  if [[ "$pr_run" == true && "$verb" != commit ]]; then
+    [[ -n "$base" ]] || base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
+    if jq -e --arg b "$base" 'any(.[]; .state == "OPEN" and .baseRefName == $b and .isDraft)' <<<"$prs" >/dev/null; then
+      ship_ask "the open PR is a draft and a run cannot mark it ready"
     fi
   fi
 
@@ -2150,11 +2169,6 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     [[ "$(git -C "$tree" rev-list --count "origin/$branch..HEAD")" == 0 && "$verb" == push ]]; then
     ship_ask "nothing to push: origin/$branch is already at HEAD"
   fi
-  # after.push runs for each PR open from the branch, so for push they are
-  # listed before pushing; pr listed them above.
-  if [[ "$verb" == push && -n "$after_push" ]]; then
-    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url) || die "gh could not list PRs from $branch"
-  fi
   ship_guard "$tree" git push -u origin "HEAD:$branch"
   out=$(git -C "$tree" push -q -u origin "HEAD:$branch" 2>&1) || die "git push failed: $out"
   ship_fact pushed true
@@ -2162,7 +2176,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # The PR into the base, unless one is already open, which is left as it is
   # and counts as a push. A new PR runs after.pr only.
   if [[ "$verb" == pr && -z "$open" ]]; then
-    [[ "$contracted" == false ]] || draft=(--draft)
+    [[ "$draft_only" == false ]] || draft=(--draft)
     # Each issue of the branch the body does not link, read after the commit
     # above, gets one Fixes line after a blank line at the end of the body gh
     # reads on stdin, so Linear moves it with the PR; the agent's own file is
@@ -2180,13 +2194,13 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     } | gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file - 2>&1) ||
       die "gh could not open the PR: $url"
     url=$(tail -1 <<<"$url")
-    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$contracted"
+    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$draft_only"
     jq -n --argjson f "$SHIP_FACTS" --arg u "$url" '{result: "opened", pr: $u} + $f'
     return 0
   fi
   if [[ -n "$after_push" ]]; then
     for n in $(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$prs"); do
-      ship_after push "$after_push" "$n" "$tree" "$contracted"
+      ship_after push "$after_push" "$n" "$tree" "$draft_only"
     done
   fi
   ship_unlinked_fact "$tree" "${open:-$branch}"

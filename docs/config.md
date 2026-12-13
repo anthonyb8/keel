@@ -145,7 +145,8 @@ Both are read before anything is committed or pushed, so a config keel cannot re
 `keel ship`'s facts carry each one under `after`: the command, the `on` hook, the `pr`, and its `exit` and the last 40 lines of its `output`.
 An after-command that fails is reported there and leaves the push and the pull request as they are, and `keel ship` still succeeds.
 One git-guard refuses is not run, and is reported with git-guard's reason as `refused`.
-Inside a contracted run none runs, since a contract's grants never cover one, and each is reported as `skipped`.
+Inside a contracted run they run only when the contract grants `pr`; in any other contracted run none runs, and each is reported as `skipped`.
+In a run granting `pr`, a draft pull request open from the branch into the base stops `keel ship push` and `keel ship pr` with exit 2 before anything is committed or pushed, since a run cannot mark it ready.
 The ask to push or open the pull request covers its after-commands.
 
 `keel ship pr` makes the pull request name every issue of the branch, so Linear's GitHub integration moves each with it: the issues of the run holding the tree, then each id of `linear.team` that starts a commit headline since `origin/<base>`.

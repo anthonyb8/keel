@@ -1223,7 +1223,7 @@ err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract
 check "a budget that is not a duration is refused" grep -q "not a duration" <<<"$err"
 printf 'done: false\ngrants: merge\n' >"$T/bad-grant.md"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/bad-grant.md" 2>&1)
-check "a grant keel does not know is refused" grep -q "grants: merge is not" <<<"$err"
+check "a grant keel does not know is refused, naming the ones it knows" grep -qF "grants: merge is not none, or one of commit, push, draft-pr, pr" <<<"$err"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract true)" 2>&1)
 check "a done check that already passes is refused" grep -q "already passes" <<<"$err"
 eq "and starts no run" "[]" "$(in_r3 status --json .)"
@@ -1433,6 +1433,11 @@ eq "a failing verdict keeps its findings" "npm test fails: parse.test.ts expecte
 check "and is flagged for attention" grep -q "verifier: fail.*yes$" "$(cd "$GR" && "$K" run dir)/decisions.tsv"
 jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 eq "only a keel-verifier's verdict is recorded" "fail" "$(gst '.[0].verifier.verdict')"
+granted "commit, push, pr"
+check "granted pr, a PR that is not a draft still needs the verifier" grep -q "a passing verifier" <<<"$(guard_why "gh pr create --base develop --title t")"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+eq "and with its pass, the PR goes through" "" "$(guard_why "gh pr create --base develop --title t --body b")"
+eq "and so does a draft" "" "$(guard_why "gh pr create --draft --base develop --title t --body b")"
 (cd "$GR" && "$K" run stop stopped >/dev/null)
 eq "once the run ends, a push behaves as outside a run" "" "$(guard_why "$PUSH")"
 
@@ -1972,8 +1977,39 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "exit 0|opened|pr create --draft --base develop --title Ship things --body-file -" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
-eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
+eq "and in a run without the pr grant after.pr is reported as skipped, not run" "|pr 7 a contracted run that does not grant \`pr\`, which alone covers an after-command " \
   "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+(cd "$SR" && "$K" run stop stopped >/dev/null)
+# A run granting pr: the PR opens ready, and the after-commands run as they do outside a run.
+printf 'goal: g\ndone: false\ngrants: commit, push, pr\n\nNotes.\n' >"$T/ship-ready-contract.md"
+err=$(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-ready-contract.md" 2>&1 >/dev/null)
+eq "a contract granting pr starts a run" "0|" "$?|$err"
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s4",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
+eq "in a run granting pr, pr opens a PR that is not a draft" \
+  "exit 0|opened|pr create --base develop --title Ship things --body-file -" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
+eq "and runs after.pr, reporting its exit" "pr 7|pr 7 0 " "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+rm -f "$T/after-log"
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop","isDraft":false}]' >"$T/ship-prs.json"
+echo ready >"$SR/ready.txt"
+ks_ commit --files ready.txt --message "$T/ship-msg" >/dev/null
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s5",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+res=$(ks_ push)
+eq "a later push in the run runs after.push for its open PR" "exit 0|pushed|push 7|push 7 0 pushed 7" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+rm -f "$T/after-log"
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop","isDraft":true}]' >"$T/ship-prs.json"
+echo i >"$SR/i.txt"
+ship_head=$(git -C "$SR" rev-parse HEAD)
+for v in pr push; do
+  res=$(ks_ "$v" --files i.txt --message "$T/ship-msg")
+  eq "with a draft PR open into the base, $v exits 2 before committing or pushing anything" \
+    "exit 2|the open PR is a draft and a run cannot mark it ready|$ship_head|$ship_head" \
+    "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+done
+rm "$SR/i.txt"
+echo '[]' >"$T/ship-prs.json"
 (cd "$SR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: none\n\nNotes.\n' >"$T/ship-none-contract.md"
 (cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-none-contract.md" >/dev/null)
