@@ -1175,7 +1175,7 @@ run_holding() {
 }
 
 run_start() {
-  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch dir held done_cmd="" playbook_hash="" book="" lines
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch dir held done_cmd="" playbook_hash="" book="" lines stages=""
   while (($#)); do
     case "$1" in
     --playbook) playbook="${2:-}" && shift 2 ;;
@@ -1201,6 +1201,13 @@ run_start() {
     lines=$(cat "$steps")
   elif [[ -n "$book" ]]; then
     lines=$(grep -E '^[0-9]+\.[[:space:]]+' <<<"$book" || true)
+    # One line per step, in step order: the stage heading it sits under inside
+    # "## Steps", lowercased, or empty under no or an unknown heading.
+    stages=$(awk '
+      /^## / { steps = ($0 ~ /^## Steps[[:space:]]*$/); stage = ""; next }
+      /^### / && steps { stage = tolower($0); sub(/^### /, "", stage); sub(/[[:space:]]+$/, "", stage)
+                         if (stage !~ /^(understanding|building|checking|shipping)$/) stage = ""; next }
+      /^[0-9]+\.[[:space:]]+/ { print stage }' <<<"$book")
   else
     die "no playbook named $playbook: give its steps with --steps <file>, one per line"
   fi
@@ -1231,15 +1238,18 @@ run_start() {
   fi
   branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || echo "")
   mkdir -p "$dir"
-  # One step per non-empty line, a leading "1. " or "- " dropped. Step 1 opens
-  # with the run, so its work is counted as its own from the start.
+  # One step per non-empty line, a leading "1. " or "- " dropped, with the stage
+  # on the same line of $stages, null without one. Step 1 opens with the run,
+  # so its work is counted as its own from the start.
   jq -n --arg tree "$tree" --arg branch "$branch" --arg playbook "$playbook" --arg goal "$goal" \
-    --arg now "$(now)" --arg steps "$lines" --arg ph "$playbook_hash" '{
+    --arg now "$(now)" --arg steps "$lines" --arg stages "$stages" --arg ph "$playbook_hash" '{
       version: 1, tree: $tree, branch: $branch, playbook: $playbook, goal: $goal,
       playbook_hash: (if $ph == "" then null else $ph end),
       state: "active",
-      steps: [$steps | split("\n")[] | sub("^\\s*([0-9]+[.)]|[-*])\\s+"; "") | select(test("\\S"))
-              | {title: ., state: "pending", reason: null, skip_code: null, attempts: []}],
+      steps: (($stages | split("\n")) as $st | [$steps | split("\n") | to_entries[]
+              | {title: (.value | sub("^\\s*([0-9]+[.)]|[-*])\\s+"; "")), stage: ($st[.key] // "" | if . == "" then null else . end)}
+              | select(.title | test("\\S"))
+              | {title, state: "pending", reason: null, skip_code: null, attempts: [], stage}]),
       current: 1, started_at: $now, updated_at: $now, stale: false,
       attention: 0, done_check: null, verifier: null, gate: null, contract_hash: null
     } | .steps[0] |= (.state = "doing" | .attempts = [{started_at: $now, ended_at: null, state: "doing"}])' | write_atomic "$dir/status.json"
@@ -1439,6 +1449,7 @@ status() {
     ($stale | split("\n") | map(select(. != ""))) as $stale
     | [inputs
        | .stale = (.state == "active" and (.tree as $t | $stale | index($t) != null))
+       | .stage = (if .current == null then null else .steps[.current - 1].stage end)
        | select(.tree as $t | $path == "" or $path == $t or ($path | startswith($t + "/")))]' \
     "${files[@]}"
 }

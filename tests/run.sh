@@ -1154,6 +1154,29 @@ refute "a replacing run with no steps is refused" in_rn run start --playbook bug
 eq "before the run it would replace is archived" "issue active" "$(stn '.[0] | "\(.playbook) \(.state)"')"
 in_rn run stop stopped >/dev/null
 
+# ANB-158: a run's stage is its current step's, from the stage heading above
+# that step in the playbook, so a person reads where a run is at a glance.
+in_rn run start --playbook bug-fix --goal g >/dev/null
+eq "a bug-fix run on its reproduce step is understanding" "understanding" "$(stn '.[0].stage')"
+for n in 1 2 3; do in_rn run step "$n" "done" --next >/dev/null; done
+eq "and on its step that runs the repro again, checking" "checking" "$(stn '.[0].stage')"
+in_rn run start --playbook bug-fix --goal g --steps "$T/steps.md" --replace >/dev/null
+eq "a run from a steps file has a null stage, on the run and every step, though its playbook has them" '[null,[[true,null]]]' \
+  "$(stn '.[0] | [.stage, (.steps | map([has("stage"), .stage]) | unique)]')"
+# A playbook edit that drops or misspells a heading, or moves a step under the
+# wrong one, would leave a run with no stage or one that goes backwards.
+for f in "$ROOT"/method/playbooks/*.md; do
+  p=$(basename "$f" .md)
+  [[ "$p" == README ]] && continue
+  in_rn run start --playbook "$p" --goal g --replace >/dev/null
+  # The playbook's name is checked too, so a start that failed cannot pass on
+  # the run before it.
+  eq "every $p step has a stage, and its stages run in order" "$p true" \
+    "$(stn '["understanding","building","checking","shipping"] as $o
+      | .[0] | "\(.playbook) \([.steps[].stage as $s | $o | index($s)] | (all(. != null) and . == sort))"')"
+done
+in_rn run stop stopped >/dev/null
+
 section "contracts"
 create R3 "$ACME" feature/run-3
 in_r3() { (cd "$R3" && "$K" "$@"); }

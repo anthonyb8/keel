@@ -18,6 +18,8 @@ The router reads this index to match a task, then reads only the matched playboo
 
 A playbook is a Markdown file named for the playbook, with a one-line purpose and numbered steps.
 Each step is one line the router copies word for word into the todo list, so it reads as an instruction on its own.
+The steps under `## Steps` are grouped by stage under `### Understanding`, `### Building`, `### Checking` and `### Shipping` headings, each at most once and in that order, and a playbook leaves out a stage it has none of.
+Step numbers keep counting across the headings, and `keel run start` records each step's stage from the heading above it.
 A step that runs a skill names it, such as `/keel-audit-issue`.
 A step that stops for the user ends with **(stop)**, and says what the user is asked for.
 The playbook ends with what the final reply holds.
