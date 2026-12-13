@@ -535,6 +535,24 @@ def gh_core(words):
     return words[:1] + words[i:]
 
 
+def alias_names(directory, words, chained, handle):
+    """Whether `gh alias set` or `gh alias import` defines an alias from text
+    naming the handle; raises Unreadable when that text is not on the line or
+    in a file git-guard can read before the call runs."""
+    sub = words[2] if len(words) > 2 else ""
+    args = [w for w in words[3:] if not w.startswith("-") or w == "-"]
+    if sub == "set":
+        if len(args) < 2 or args[1] == "-":
+            raise Unreadable("it reads the alias from stdin, which git-guard cannot see; set it on the line")
+        return False
+    if sub == "import":
+        text = read_body_file(directory, args[0] if args else None)
+        if chained:
+            raise Unreadable("git-guard reads the alias file before the call runs, so run it as a Bash call of its own")
+        return mentions(text, handle)
+    return False
+
+
 def posts_comment(words):
     """Whether a gh argv is one of the calls that can post a comment on a PR."""
     if len(words) > 1 and words[1] == "api":
@@ -596,9 +614,14 @@ def queue_refusal(keel, cwd, commands):
                     return text, f"git-guard cannot see inside this wrapper, and it names @{h}, the merge queue's bot; queue a PR with `keel queue`"
                 continue
             words = gh_core(words)
-            # An alias runs later under a name git-guard cannot tie to it.
-            if len(words) > 1 and words[1] == "alias" and (h := handle(directory)) and mentions(text, h):
-                return text, f"an alias naming @{h}, the merge queue's bot, would post to it past git-guard; queue a PR with `keel queue`"
+            # An alias runs later under a name git-guard cannot tie to it, so
+            # its definition is read now, from the line or the file it imports.
+            if len(words) > 1 and words[1] == "alias":
+                if not (h := handle(directory)):
+                    continue
+                if alias_names(directory, words, len(others) > 1, h) or mentions(text, h):
+                    return text, f"an alias naming @{h}, the merge queue's bot, would post to it past git-guard; queue a PR with `keel queue`"
+                continue
             if not posts_comment(words) or not (h := handle(directory)):
                 continue
             bodies, from_file = gh_bodies(directory, words)

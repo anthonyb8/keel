@@ -2002,6 +2002,11 @@ for repo in "-R o/r" "--repo o/r" "--repo=o/r" "-Ro/r"; do
   qrefused "with $repo before the subcommand" "gh $repo pr comment 12 --body '@mergifyio queue'"
 done
 qrefused "or as an alias that posts it" "gh alias set q 'pr comment 12 --body \"@mergifyio queue\"'" "an alias"
+printf 'q: pr comment 12 --body "@mergifyio queue"\n' >"$QR/queue-aliases.yml"
+qrefused "or an alias imported from a file naming it" "gh alias import queue-aliases.yml" "an alias"
+qrefused "or an alias set from stdin, which git-guard cannot read" "gh alias set q - < queue-aliases.yml" "stdin"
+qrefused "or imported from stdin" "gh alias import - < queue-aliases.yml" "stdin"
+qrefused "or imported with no file named" "gh alias import < queue-aliases.yml" "stdin"
 qrefused "whatever the case of the bot's name" "gh pr comment 12 --body '@Mergifyio queue'"
 qrefused "and its shorter handle" "gh pr comment 12 --body '@Mergify queue'"
 qrefused "with -b" "gh pr comment 12 -b 'please @mergifyio queue'"
@@ -2032,6 +2037,8 @@ for m in "@me thanks" "@merge this"; do
 done
 eq "a review comment with -R before the subcommand still goes through" "" "$(guard_why "gh -R o/r pr comment 12 --body '@coderabbitai review'" "$QR")"
 eq "and so does an alias that never names the bot" "" "$(guard_why "gh alias set co 'pr checkout \$1'" "$QR")"
+printf 'co: pr checkout $1\n' >"$QR/plain-aliases.yml"
+eq "and an import from a file naming no bot" "" "$(guard_why "gh alias import plain-aliases.yml" "$QR")"
 
 # In a contracted run, keel queue needs the queue grant.
 printf 'goal: g\ndone: false\ngrants: commit\n\nNotes.\n' >"$T/queue-contract.md"
