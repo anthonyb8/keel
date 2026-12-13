@@ -526,6 +526,27 @@ def flag_values(args, names):
     return values
 
 
+def unwrap_gh(words):
+    """words with any `command`, `exec` or `env` in front taken off, and gh
+    named by a path read as gh, so `env gh` and `/usr/bin/gh` read as `gh`;
+    anything else comes back as it was."""
+    w = words
+    while w:
+        if w[0] in ("command", "exec"):
+            w = w[1:]
+            while w and w[0].startswith("-"):
+                w = w[2:] if w[0] == "-a" else w[1:]
+        elif w[0] == "env":
+            w = w[1:]
+            while w and (w[0].startswith("-") or ASSIGNMENT.match(w[0])):
+                w = w[2:] if w[0] in ("-u", "--unset", "-C", "--chdir") else w[1:]
+        else:
+            break
+    if w and w[0] != "gh" and os.path.basename(w[0]) == "gh":
+        w = ["gh"] + w[1:]
+    return w if w and w[0] == "gh" else words
+
+
 def gh_core(words):
     """A gh argv without gh's own flags before its command, such as `-R o/r`,
     so `gh -R o/r pr comment` reads as `gh pr comment`."""
@@ -603,7 +624,7 @@ def queue_refusal(keel, cwd, commands):
 
     others = [w for _, a in commands if (w := strip_env(a)[0]) and w[0] not in ("cd", "pushd")]
     for directory, argv in commands:
-        words = strip_env(argv)[0]
+        words = unwrap_gh(strip_env(argv)[0])
         if not words:
             continue
         text = " ".join(words)

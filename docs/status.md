@@ -122,10 +122,12 @@ git-guard takes the queue's bot from the first `@word` of `merge.queue`, such as
 A mention counts anywhere in the body, in any case, when it is the bot's word or either is a prefix of the other and the shorter has at least 6 characters, so `@Mergify` and `@mergifyio` catch each other while `@me` and `@merge` do not.
 The body is read from `--body` or `-b`, the file `--body-file` or `-F` names, and `gh api`'s `-f`, `-F`, `--field`, `--raw-field` and `--input`, a `-F` value starting with `@` read from its file.
 What it cannot read before the call runs is refused too: a body from stdin, a body file that does not exist yet or that the same Bash call could rewrite first, and a body holding `$(`, a backtick or `$VAR`.
-gh's own flags before its command, such as `gh -R o/r pr comment`, are read past.
+gh's own flags before its command, such as `gh -R o/r pr comment`, are read past, and so are `command`, `exec` and `env` in front of gh and a path to it, such as `/usr/bin/gh`.
 A wrapper such as `bash -c` that runs gh and names the bot is refused, and so is a `gh alias` naming it, since the alias would later post under a name git-guard cannot tie to it.
 An alias is read from the line for `gh alias set` and from the file `gh alias import` names; one set or imported from stdin is refused, since git-guard cannot read it.
 An alias defined before, or written into gh's config by other means, is out of its sight.
 `keel queue`'s own command reaches git-guard marked with a `keel_origin` field Claude Code's hook input never carries, which lets it past this rule alone.
 In a run the refusal is logged to `decisions.tsv`, flagged for attention.
 git-guard sees only Bash calls that run gh, so it cannot close every way round: a request to GitHub's API that does not go through gh, such as `curl` with `gh auth token`, or a gh call inside a script file, gets through.
+Outside a run it matches what it recognises as a call to gh, so a launcher it does not name, such as `nice gh` or `xargs gh` with the body in a file, also gets through; inside a run any wrapper around gh is refused whatever it names.
+The rule is a guard against a session queueing by mistake, not a sandbox.

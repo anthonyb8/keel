@@ -2018,6 +2018,9 @@ printf 'Ready.\n\n@mergifyio queue\n' >"$QR/queue-body.md"
 printf 'Looks good.\n' >"$QR/plain-body.md"
 qrefused "from a body file, read from the command's directory" "gh pr comment 12 --body-file queue-body.md"
 qrefused "and with -F" "gh pr comment 12 -F queue-body.md"
+for run_gh in "command gh" "env gh" "env -i GH_REPO=o/r gh" "exec gh" "/usr/bin/gh" "command /usr/local/bin/gh"; do
+  qrefused "and when gh runs as \`$run_gh\`" "$run_gh pr comment 12 --body-file queue-body.md"
+done
 qrefused "and from a gh api field read from a file" "gh api repos/acme/app/issues/12/comments -F body=@queue-body.md"
 qrefused "a body from stdin, which it cannot see" "gh pr comment 12 --body-file -" "from stdin"
 qrefused "a body file that does not exist yet" "gh pr comment 12 --body-file later.md" "does not exist yet"
