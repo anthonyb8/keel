@@ -526,6 +526,15 @@ def flag_values(args, names):
     return values
 
 
+def gh_core(words):
+    """A gh argv without gh's own flags before its command, such as `-R o/r`,
+    so `gh -R o/r pr comment` reads as `gh pr comment`."""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GH_VALUED else 1
+    return words[:1] + words[i:]
+
+
 def posts_comment(words):
     """Whether a gh argv is one of the calls that can post a comment on a PR."""
     if len(words) > 1 and words[1] == "api":
@@ -586,6 +595,10 @@ def queue_refusal(keel, cwd, commands):
                 if GH_WORD.search(text) and (h := handle(directory)) and mentions(text, h):
                     return text, f"git-guard cannot see inside this wrapper, and it names @{h}, the merge queue's bot; queue a PR with `keel queue`"
                 continue
+            words = gh_core(words)
+            # An alias runs later under a name git-guard cannot tie to it.
+            if len(words) > 1 and words[1] == "alias" and (h := handle(directory)) and mentions(text, h):
+                return text, f"an alias naming @{h}, the merge queue's bot, would post to it past git-guard; queue a PR with `keel queue`"
             if not posts_comment(words) or not (h := handle(directory)):
                 continue
             bodies, from_file = gh_bodies(directory, words)

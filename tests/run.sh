@@ -1998,6 +1998,10 @@ qrefused() { # qrefused <name> <command> [reason fragment]: git-guard refuses it
   if [[ "$why" == *'`keel queue`'* && "$why" == *"${3:-posts to @mergifyio}"* ]]; then pass "$1"; else fail "$1" "got: ${why:-let through}"; fi
 }
 qrefused "outside a run git-guard refuses a raw queue comment, pointing to keel queue" "$QUEUE_POST"
+for repo in "-R o/r" "--repo o/r" "--repo=o/r" "-Ro/r"; do
+  qrefused "with $repo before the subcommand" "gh $repo pr comment 12 --body '@mergifyio queue'"
+done
+qrefused "or as an alias that posts it" "gh alias set q 'pr comment 12 --body \"@mergifyio queue\"'" "an alias"
 qrefused "whatever the case of the bot's name" "gh pr comment 12 --body '@Mergifyio queue'"
 qrefused "and its shorter handle" "gh pr comment 12 --body '@Mergify queue'"
 qrefused "with -b" "gh pr comment 12 -b 'please @mergifyio queue'"
@@ -2026,6 +2030,8 @@ eq "and reading the PR" "" "$(guard_why "gh pr view 12" "$QR")"
 for m in "@me thanks" "@merge this"; do
   eq "a mention that is only a short prefix of the bot's handle, such as \`$m\`, goes through" "" "$(guard_why "gh pr comment 12 --body '$m'" "$QR")"
 done
+eq "a review comment with -R before the subcommand still goes through" "" "$(guard_why "gh -R o/r pr comment 12 --body '@coderabbitai review'" "$QR")"
+eq "and so does an alias that never names the bot" "" "$(guard_why "gh alias set co 'pr checkout \$1'" "$QR")"
 
 # In a contracted run, keel queue needs the queue grant.
 printf 'goal: g\ndone: false\ngrants: commit\n\nNotes.\n' >"$T/queue-contract.md"
