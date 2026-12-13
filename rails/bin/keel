@@ -1993,7 +1993,7 @@ ship_join_issue() { # ship_join_issue <tree>
   (
     team=$(config_get linear.team "$1")
     [[ "$team" =~ ^[A-Za-z0-9]+$ ]] || exit 0
-    id=$(git -C "$1" log -1 --format=%s | grep -oE "^${team^^}-[0-9]+") || exit 0
+    id=$(git -C "$1" log -1 --format=%s | grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+") || exit 0
     run_holding "$1" >/dev/null || exit 0
     run_add_issue "$(run_dir "$1")" "$id"
   ) >/dev/null 2>&1 || true

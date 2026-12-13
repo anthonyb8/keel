@@ -2011,6 +2011,9 @@ eq "a run on an issue's branch lists it, then the issue a ship commit's headline
   "$(tail -1 <<<"$res")|$(issues)"
 (cd "$SR" && "$K" run issue add ANB-144 && "$K" run issue add ANB-144 && "$K" run issue add ANB-144)
 eq "keel run issue add lists an issue once however often it runs" '["ANB-140","ANB-143","ANB-144"]' "$(issues)"
+echo h2 >"$SR/h2.txt" && printf 'ANB-1430x Tidy the export\n\nWhy.\n' >"$T/ship-msg-h2"
+res=$(ks_ commit --files h2.txt --message "$T/ship-msg-h2")
+eq "a headline whose id runs on into other characters adds no issue" 'exit 0|["ANB-140","ANB-143","ANB-144"]' "$(tail -1 <<<"$res")|$(issues)"
 # A run folder ship cannot write to, so recording the issue fails after the commit has landed.
 chmod a-w "$(cd "$SR" && "$K" run dir)"
 echo i >"$SR/i.txt" && printf 'ANB-145 Fix the import\n\nWhy.\n' >"$T/ship-msg-i"
