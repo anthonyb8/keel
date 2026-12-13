@@ -44,7 +44,7 @@ A command is one string, run from the tree's top, and can use the placeholders `
 | `checks.fast` | command | the quick check after each change |
 | `checks.gate` | command | the full gate, run once the change is visible |
 | `checks.select` | command | prints what a diff against `{base}` reaches |
-| `provision.run` | command | prepares a freshly leased tree |
+| `provision.run` | command | prepares a freshly leased tree, after `keel provision` has archived any run its last lease left |
 | `stack.run` | command | starts the tree's stack in the foreground; `keel stack up`'s arguments are added to it |
 | `stack.url` | command | prints the URL the stack serves |
 | `stack.ports` | command | prints the stack's ports, one `name port` per line |

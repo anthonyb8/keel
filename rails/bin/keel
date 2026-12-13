@@ -21,8 +21,9 @@
 #                             where each came from; docs/config.md
 #   keel config check [file]  check a config file, else the one this repository matches, against this
 #                             tree: unknown keys, wrong types, missing paths and package.json scripts
-#   keel provision [dir]      prepare a fresh worktree: the repo config's provision.run, else npm ci
-#                             when the tree has a package-lock.json
+#   keel provision [dir]      prepare a fresh worktree: archive any run the tree's last lease left,
+#                             then the repo config's provision.run, else npm ci when the tree has a
+#                             package-lock.json
 #   keel sweep [--apply]      return idle keel-leased trees in this repo's pool that hold no work,
 #                             and release the stacks of trees already returned
 #   keel linear <verb> ...    Linear for this repository's workspace, over its API:
@@ -1353,6 +1354,37 @@ run_stop() {
   echo "run $state; archived"
 }
 
+# Returning a tree does not stop its run, so a tree leased again can still list
+# the last lease's run, which would hold it. `keel provision`, which treehouse
+# runs on every new lease, archives that run first: an active or paused one as
+# stopped, one that already ended keeping its state. Only that command does
+# this, never provision(), which `keel review tree` also runs on a reused tree
+# whose run may be live. The archive runs in a subshell with errexit on, outside
+# any || or if, where bash would turn errexit off: a failed status update then
+# stops before the folder moves, so no run reaches the archive still active.
+# A failure is reported, never fatal, so provisioning goes on.
+end_leftover_run() { # end_leftover_run <dir>
+  local tree dir why rc
+  tree=$(tree_of "$1" 2>/dev/null) || return 0
+  dir=$(run_dir "$tree")
+  [[ -f "$dir/status.json" ]] || return 0
+  set +e
+  why=$({
+    set -e
+    state=$(jq -r .state "$dir/status.json")
+    if [[ "$state" == active || "$state" == paused ]]; then state=stopped; fi
+    run_archive "$dir" "$state" "tree leased again"
+  } 2>&1 >/dev/null)
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    # The last thing said, on one line: die's own line, or the tool's that failed.
+    why=$(awk 'NF {sub(/^keel: /, ""); last = $0} END {print last}' <<<"$why")
+    echo "keel: could not end the run left in $tree: ${why:-exit $rc}" >&2
+  fi
+  return 0
+}
+
 # Pauses the run; a resume note on stdin, when given, goes into its folder.
 run_pause() {
   local dir
@@ -2391,7 +2423,10 @@ use) use "$@" ;;
 base) config_get branches.base "${1:-$PWD}" ;;
 protected) config_get branches.protected "${1:-$PWD}" ;;
 config) exec python3 -I "$LIB_DIR/config.py" "$HOME/.keel/you/repos" "$@" ;;
-provision) provision "${1:-$PWD}" ;;
+provision)
+  end_leftover_run "${1:-$PWD}"
+  provision "${1:-$PWD}"
+  ;;
 sweep) sweep "${1:-}" ;;
 run) event_start "run${1:+ $1}" "$@"; run "$@" ;;
 status) status "$@" ;;

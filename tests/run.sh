@@ -1241,7 +1241,32 @@ eq "a spent budget lets the failing turn end" "null" "$(jq -r .decision <<<"$out
 check "asking for a give-up write-up" grep -q "giveup.md" <<<"$(jq -r .systemMessage <<<"$out")"
 eq "and fails the run for its budget" "failed budget" "$(st3 '.[0] | "\(.state) \(.reason)"')"
 eq "closing the open attempt as ended" "ended" "$(st3 '.[0].steps[0].attempts[-1].state')"
-in_r3 run stop failed >/dev/null
+
+section "runs a tree's last lease left"
+# ANB-155: returning a tree does not end its run, so keel provision, which
+# treehouse runs on every new lease, archives the run the last lease left.
+leftover() { jq -r 'select(.note == "tree leased again") | "\(.state) \(.reason)"' "$RUNS/archive/${R3//[\/.]/-}"/*/status.json; }
+$K provision "$R3"
+eq "provision archives a run that ended on its own, keeping its state" "[]|failed budget" "$(in_r3 status --json .)|$(leftover)"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+in_r3 run pause </dev/null >/dev/null
+$K provision "$R3"
+eq "and a paused one as stopped" "[]|failed budget stopped null" "$(in_r3 status --json .)|$(leftover | paste -sd' ')"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+# A run whose status update fails in jq, so it cannot be archived.
+f3="$(in_r3 run dir)/status.json"
+jq '.steps[0].attempts = "x"' "$f3" >"$T/bad-run.json" && mv "$T/bad-run.json" "$f3"
+acme_config 'provision.run = "pwd >>.provisioned"'
+res=$($K provision "$R3" 2>&1 >/dev/null; echo "exit $?")
+eq "a run it cannot archive is named in one keel: line, and provisioning goes on" \
+  "keel: could not end the run left in $R3: jq: error|exit 0|$R3" \
+  "$(sed '$d' <<<"$res" | cut -c1-$((${#R3} + 47)) | paste -sd'#')|$(tail -1 <<<"$res")|$(cat "$R3/.provisioned" 2>/dev/null)"
+eq "leaving the run listed as it was, never archived still active" "active|failed budget stopped null" \
+  "$(st3 '.[0].state')|$(leftover | paste -sd' ')"
+jq '.steps[0].attempts = []' "$f3" >"$T/bad-run.json" && mv "$T/bad-run.json" "$f3"
+in_r3 run stop stopped >/dev/null
+acme_config
+rm "$R3/.provisioned"
 
 section "grants"
 # A clone of its own, and a contract per case. guard_why prints the reason git-guard gives, if any, and
@@ -1959,7 +1984,11 @@ eq "held as keel:review-7, on no branch" "keel:review-7|HEAD" "$(holder "$ACME" 
 eq "and leaves the checkout it ran from as it was" "$checkout_was" "$(git -C "$ACME" status --porcelain=v2 --branch)"
 H2=$(pr_head "second push")
 jq --arg h "$H2" '.headRefOid = $h' "$T/gh/pr.json" >"$T/gh/pr2.json" && mv "$T/gh/pr2.json" "$T/gh/pr.json"
+(cd "$RV" && "$K" run start --playbook review --goal "Review PR 7." --steps "$T/steps.md" >/dev/null)
 eq "again, it moves the same tree to the PR's new head" "$RV $H2" "$(cd "$ACME" && "$K" review tree 7 2>/dev/null) $(git -C "$RV" rev-parse HEAD)"
+eq "and reprovisions it without ending the review's run in it, as keel provision would" "review active" \
+  "$("$K" status --json "$RV" | jq -r '.[0] | "\(.playbook) \(.state)"')"
+(cd "$RV" && "$K" run stop stopped >/dev/null)
 leased=$( (cd "$ACME" && treehouse status --json) | jq '[.[] | select(.status == "leased")] | length')
 jq '.isCrossRepository = true' "$T/gh/pr.json" >"$T/gh/fork.json" && cp "$T/gh/pr.json" "$T/gh/same.json" && cp "$T/gh/fork.json" "$T/gh/pr.json"
 res=$(cd "$ACME" && "$K" review tree 7 2>&1 >/dev/null; echo "exit $?")
@@ -2787,5 +2816,30 @@ eq "step 4 prints treetop's lines to change: hooks on keel, sessions from ~/.cla
 printf '%s\n' 'export EDITOR=vi' "$keel_zsh" >"$HOME/.zshrc"
 sed -i -e 's/"harness"/"keel"/' -e 's/^config_dirs = .*/config_dirs = ["~\/.claude"]/' "$HOME/.config/treetop/config.toml"
 check "--global --check passes once the printed lines are changed" G --check
+
+section "a tree leased again"
+# ANB-155: a tree handed to a new lease holds no run from the last one, even
+# when that lease returned it with its run still going. Driven through real
+# treehouse leases under the treehouse config the switch linked, whose
+# post_create runs keel provision, in a repository with a pool of its own so
+# the second lease can only get the same tree.
+make_origin "$T/remotes/lease/app"
+make_clone "$T/remotes/lease/app" "$T/work/lease/app"
+LA="$T/work/lease/app"
+lease() { (cd "$LA" && treehouse get --lease --lease-holder "keel:$1" --branch "$1" 2>/dev/null); }
+KL="$HOME/.local/bin/keel"
+start_in() { (cd "$1" && "$KL" run start --playbook issue --goal "$2"); }
+L1=$(lease feature/first)
+start_in "$L1" "The first lease's work." >/dev/null
+(cd "$LA" && treehouse return "$L1" >/dev/null 2>&1)
+eq "the tree goes back to the pool with its run still listed" "available|active" \
+  "$(lease_status "$LA" "$L1")|$("$KL" status --json "$L1" | jq -r '.[0].state')"
+L2=$(lease feature/second)
+eq "the next lease gets that same tree" "$L1" "$L2"
+eq "and keel status lists no run for it" "[]" "$("$KL" status --json "$L2")"
+check "so a run starts there" start_in "$L2" "The second lease's work."
+eq "the last lease's run is archived as stopped, noted tree leased again" "stopped|tree leased again|The first lease's work." \
+  "$(jq -r 'select(.goal | startswith("The first")) | [.state, .note, .goal] | join("|")' "$HOME/.local/state/keel/runs/archive/${L2//[\/.]/-}"/*/status.json)"
+(cd "$L2" && "$KL" run stop stopped >/dev/null)
 
 summary

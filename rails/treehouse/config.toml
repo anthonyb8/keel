@@ -6,9 +6,10 @@ max_trees = 8
 
 [hooks]
 # Runs in the worktree after it is provisioned or reset, just before `get`
-# hands it over: the repo config's provision.run, else npm ci when the tree
-# has a package-lock.json. A failure is logged and does not abort the lease,
-# so check the tree before trusting it.
+# hands it over: it archives any run the last lease left, then runs the repo
+# config's provision.run, else npm ci when the tree has a package-lock.json.
+# A failure is logged and does not abort the lease, so check the tree before
+# trusting it.
 post_create = [
   '"$HOME/.local/bin/keel" provision',
 ]

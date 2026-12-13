@@ -10,6 +10,8 @@ Each run is `~/.local/state/keel/runs/<tree-key>/status.json`, outside the tree,
 Join a run to a tree by its `tree` field, not by the key.
 Writes go to a temporary file in the same folder and are then renamed, so a reader never sees half a file.
 An ended run moves to `runs/archive/<tree-key>/<started_at>/` and is no longer listed.
+Returning a tree does not end its run, so `keel provision`, which treehouse runs on every new lease, first archives any run the last lease left in the tree, with the note `tree leased again`: an active or paused one as `stopped`, one that already ended on its own keeping its state.
+A run it cannot archive is named in one `keel:` line on stderr, and provisioning goes on.
 
 ## Schema, version 1
 
@@ -46,6 +48,7 @@ An archived run also has `ended_at` and `note`.
 - `keel run step <n> doing|done|skip <code> [note] [--next]` moves a step on, and resumes a paused run; `--next` after `done` or a skip also starts step n+1 in the same update, and on the last step it is refused, changing nothing. A skip takes one of four codes, `not-applicable`, `already-done`, `user-said` or `blocked`, and any other is refused with the four listed.
 - `keel run pause` pauses the run; a resume note on stdin is kept in its folder as `resume.md`.
 - `keel run stop done|stopped|failed [--note <text>] [--tree <path>]` ends the run and archives it.
+- `keel provision [dir]` archives the run the tree's last lease left, if any, as above, before it provisions the tree.
 
 ## Verdicts outside a run
 
