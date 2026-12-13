@@ -106,6 +106,7 @@ git-guard does not itself gate `gh pr comment`, the form an after-command such a
 `queue` allows `keel queue`, which posts the repo config's `merge.queue` command on a PR verified at its head; in a run without it git-guard refuses `keel queue`.
 A push or PR also needs a passing `verifier` recorded against the `HEAD^{tree}` being sent, so a commit that leaves the tree unchanged keeps it, and any code change needs it again.
 `gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants.
+Once `contract.md` no longer matches the `contract_hash` recorded when the run started, none of its grants hold: git-guard refuses every step that needs one, and `keel ship` and `keel queue` exit 2 before doing anything, each saying the contract changed.
 Each refusal is logged to `decisions.tsv`, flagged for attention.
 
 ## The merge queue

@@ -1531,6 +1531,12 @@ contract_field() { # contract_field <file> <key>
   ' "$1"
 }
 
+# Whether the run's contract no longer matches the hash recorded when the run
+# started, in which case none of its grants hold.
+contract_changed() { # contract_changed <run dir>
+  [[ "$(sha256sum "$1/contract.md" | cut -d' ' -f1)" != "$(jq -r .contract_hash "$1/status.json")" ]]
+}
+
 # A budget such as 4h, 90m, 1h30m or 45s, in seconds.
 budget_seconds() {
   local b="$1" total=0 n u
@@ -1620,7 +1626,7 @@ hook_stop() {
   [[ -f "$dir/contract.md" && -f "$dir/status.json" ]] || return 0
   [[ "$(jq -r .state "$dir/status.json")" == active ]] || return 0
 
-  if [[ "$(sha256sum "$dir/contract.md" | cut -d' ' -f1)" != "$(jq -r .contract_hash "$dir/status.json")" ]]; then
+  if contract_changed "$dir"; then
     log_row "$dir" "contract changed mid-run" "its hash no longer matches the one recorded at start" "$dir/contract.md" "blocked; done check not run" yes
     jq -n --arg r "The run's contract at $dir/contract.md changed after the run started, so its done check was not run. Put the contract back as it was approved, or stop and ask for a new run." \
       '{decision: "block", reason: $r}'
@@ -2100,6 +2106,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # A run granting `pr` opens a ready PR and runs the after-commands; any other
   # contracted run opens a draft and only reports them.
   if [[ "$contracted" == true ]]; then
+    ! contract_changed "$dir" || ship_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
     for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != pr ]] || pr_run=true; done
     [[ "$pr_run" == true ]] || draft_only=true
   fi
@@ -2359,6 +2366,7 @@ queue_pr() { # queue_pr [PR number]
   [[ -n "$cmd" ]] || merge_ask "the repository names no merge queue: set merge.queue in its repo config"
   dir=$(run_dir "$tree")
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
+    ! contract_changed "$dir" || merge_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
     for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != queue ]] || granted=true; done
     [[ "$granted" == true ]] || merge_ask "the run's contract does not grant \`queue\`"
   fi

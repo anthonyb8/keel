@@ -15,6 +15,7 @@ a refusal costs a rephrase, a wrong guess costs a protected branch.
     python3 -I git-guard.py <keel> < event.json
 """
 
+import hashlib
 import json
 import os
 import re
@@ -171,7 +172,8 @@ def deny(reason):
 # what may leave the machine: `commit`, `push`, `draft-pr` or `pr`, and `queue`,
 # each in one narrow form, and a push or PR only once a passing verifier is
 # recorded against the tree being sent. `pr` also allows a PR that is not a
-# draft, and `queue` allows `keel queue`.
+# draft, and `queue` allows `keel queue`. A contract that no longer matches the
+# hash recorded when the run started grants nothing, so an edit cannot widen it.
 # Outside a run nothing here applies.
 #
 # Inside a run the guard parses strictly and refuses what it cannot place: a
@@ -227,15 +229,26 @@ def contract_run(directory):
         return None
     grants = set()
     try:
-        with open(os.path.join(folder, "contract.md")) as f:
-            for line in f:
-                if not line.strip():
-                    break
-                if line.startswith("grants:"):
-                    grants = {g.strip() for g in line[len("grants:"):].replace(",", " ").split()}
+        with open(os.path.join(folder, "contract.md"), "rb") as f:
+            contract = f.read()
     except OSError:
-        pass
-    return {"tree": top, "folder": folder, "status": status, "grants": grants}
+        contract = None
+    changed = contract is None or hashlib.sha256(contract).hexdigest() != status["contract_hash"]
+    if not changed:
+        for line in contract.decode(errors="replace").splitlines():
+            if not line.strip():
+                break
+            if line.startswith("grants:"):
+                grants = {g.strip() for g in line[len("grants:"):].replace(",", " ").split()}
+    return {"tree": top, "folder": folder, "status": status, "grants": grants, "changed": changed}
+
+
+def ungranted(run, grant):
+    """Why the run may not do what needs grant: its contract changed since the
+    run started, so nothing is granted, or the contract never granted it."""
+    if run["changed"]:
+        return "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
+    return f"the contract does not grant {grant}"
 
 
 def head_tree(directory):
@@ -335,7 +348,7 @@ def check_gh(keel, run, directory, words, text):
     if sub != "create":
         return None
     if "pr" not in run["grants"] and "draft-pr" not in run["grants"]:
-        return run_refusal(keel, run, text, "the contract does not grant `draft-pr` or `pr`")
+        return run_refusal(keel, run, text, ungranted(run, "`draft-pr` or `pr`"))
     if "pr" not in run["grants"] and "--draft" not in args and "-d" not in args:
         return run_refusal(keel, run, text, "a run without the `pr` grant opens only draft PRs: add --draft")
     if flag_value(args, "--head", "-H") or flag_value(args, "--repo", "-R") or any(w in GH_VALUED for w in words[2:3]):
@@ -359,7 +372,7 @@ def check_git(keel, run, directory, verb, args, text, protected_branches):
     if verb in NEVER_IN_RUN:
         return run_refusal(keel, run, text, f"a run sends commits only with `git push -u origin HEAD:{branch}`")
     if verb in ("commit", "commit-tree", "update-ref") and "commit" not in grants:
-        return run_refusal(keel, run, text, "the contract does not grant `commit`")
+        return run_refusal(keel, run, text, ungranted(run, "`commit`"))
     if verb == "commit":
         if any(a.startswith("--amend") for a in args):
             return run_refusal(keel, run, text, "a run never amends a commit")
@@ -388,7 +401,7 @@ def check_git(keel, run, directory, verb, args, text, protected_branches):
         if any(a.startswith(("--force", "-f", "--delete", "-d", "--mirror", "--all", "--tags", "--prune", "+", ":")) for a in args):
             return run_refusal(keel, run, text, "a run never force-pushes, deletes or pushes more than its branch")
         if "push" not in grants:
-            return run_refusal(keel, run, text, "the contract does not grant `push`")
+            return run_refusal(keel, run, text, ungranted(run, "`push`"))
         if args not in (["-u", "origin", f"HEAD:{branch}"], ["-u", "origin", f"HEAD:refs/heads/{branch}"]):
             return run_refusal(keel, run, text, f"a run pushes only its own branch, as `git push -u origin HEAD:{branch}`")
         if branch in protected_branches(directory):
@@ -441,7 +454,7 @@ def check_run(keel, cwd, commands, protected_branches):
         elif os.path.basename(words[0]) == "keel" and words[1:2] == ["queue"]:
             run = contract_run(directory) or run_here
             if run is not None and "queue" not in run["grants"]:
-                return run_refusal(keel, run, text, "the contract does not grant `queue`")
+                return run_refusal(keel, run, text, ungranted(run, "`queue`"))
         elif os.path.basename(words[0]) == "keel" and words[1:3] == ["review", "post"]:
             run = contract_run(directory) or run_here
             if run is not None:

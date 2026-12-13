@@ -1439,6 +1439,15 @@ check "granted pr, a PR that is not a draft still needs the verifier" grep -q "a
 verifier_says $'Ran the tests.\nVERDICT: pass'
 eq "and with its pass, the PR goes through" "" "$(guard_why "gh pr create --base develop --title t --body b")"
 eq "and so does a draft" "" "$(guard_why "gh pr create --draft --base develop --title t --body b")"
+# A contract edited mid-run grants nothing, even what it granted before the edit.
+granted "commit, push, draft-pr"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+sed -i 's/^grants: .*/grants: commit, push, pr/' "$(cd "$GR" && "$K" run dir)/contract.md"
+check "a contract edited to add pr does not let a PR that is not a draft through, naming the change" \
+  grep -qF "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" <<<"$(guard_why "gh pr create --base develop --title t --body b")"
+check "and the refusal is flagged for attention" grep -q "refused .gh pr create --base develop.*contract changed.*yes$" "$(cd "$GR" && "$K" run dir)/decisions.tsv"
+check "nor a commit it granted before" grep -qF "contract changed after it started" <<<"$(guard_why "git commit -m x")"
+eq "a command that needs no grant still goes through" "" "$(guard_why "gh pr view 12")"
 (cd "$GR" && "$K" run stop stopped >/dev/null)
 eq "once the run ends, a push behaves as outside a run" "" "$(guard_why "$PUSH")"
 
@@ -1995,6 +2004,9 @@ qasks "in a run without the queue grant, keel queue exits 2" "the run's contract
 check "and git-guard refuses it" grep -qF 'does not grant `queue`' <<<"$(guard_why "keel queue 12" "$QR")"
 qrefused "in a run git-guard refuses a raw queue comment" "$QUEUE_POST"
 check "and logs the refusal for attention" grep -q "refused .gh pr comment 12 --body @mergifyio queue.*yes$" "$(cd "$QR" && "$K" run dir)/decisions.tsv"
+sed -i 's/^grants: .*/grants: commit, queue/' "$(cd "$QR" && "$K" run dir)/contract.md"
+qasks "once the contract is edited to grant queue, keel queue exits 2 saying it changed" "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" 12
+check "and git-guard refuses it, saying the same" grep -qF "contract changed after it started" <<<"$(guard_why "keel queue 12" "$QR")"
 (cd "$QR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: commit, queue\n\nNotes.\n' >"$T/queue-contract.md"
 err=$(cd "$QR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/queue-contract.md" 2>&1 >/dev/null)
@@ -2302,6 +2314,14 @@ eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
 eq "and in a run without the pr grant after.pr is reported as skipped, not run" "|pr 7 a contracted run that does not grant \`pr\`, which alone covers an after-command " \
   "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+sed -i 's/^grants: .*/grants: commit, push, pr/' "$(cd "$SR" && "$K" run dir)/contract.md"
+echo h >"$SR/h.txt"
+ship_head=$(git -C "$SR" rev-parse HEAD)
+res=$(ks_ pr --files h.txt --message "$T/ship-msg" --title "Ship things" --body "$T/ship-body")
+eq "once the contract is edited to add pr, pr exits 2 saying it changed, committing and pushing nothing" \
+  "exit 2|the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run|$ship_head|$ship_head|" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(git -C "$SR" diff --cached --name-only)"
+rm "$SR/h.txt"
 (cd "$SR" && "$K" run stop stopped >/dev/null)
 # A run granting pr: the PR opens ready, and the after-commands run as they do outside a run.
 printf 'goal: g\ndone: false\ngrants: commit, push, pr\n\nNotes.\n' >"$T/ship-ready-contract.md"
