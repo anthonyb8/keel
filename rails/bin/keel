@@ -2465,7 +2465,7 @@ queue_pr() { # queue_pr [PR number]
   [[ "$(jq -r .baseRefName <<<"$pr")" == "$base" ]] || merge_ask "the PR goes into $(jq -r .baseRefName <<<"$pr"), not the base, $base"
 
   need_verified_head "$tree" "$oid" "keel queue"
-  checks=$(cd "$tree" && gh pr checks "$n" --json name,bucket,link 2>/dev/null || true)
+  checks=$(cd "$tree" && { gh pr checks "$n" --json name,bucket,link 2>/dev/null || true; })
   merge_fact checks "${checks:-[]}"
 
   cmd=${cmd//'{pr}'/"$(printf '%q' "$n")"}
