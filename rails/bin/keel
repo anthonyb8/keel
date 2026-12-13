@@ -46,6 +46,8 @@
 #   keel run pause            pause the run; a resume note on stdin goes into its folder
 #   keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]
 #                             log a decision to the run's decisions.tsv
+#   keel run issue add <ID>   list an issue the run works on, once; a run also lists its branch's
+#                             issue and the issue a `keel ship` commit headline starts with
 #   keel run stop done|stopped|failed [--note <text>] [--tree <path>]
 #                             end the run and archive it
 #   keel status --json [path] every run not yet archived, or the one for path; docs/status.md
@@ -1182,7 +1184,7 @@ run_holding() {
 }
 
 run_start() {
-  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch dir held done_cmd="" playbook_hash="" book="" lines stages=""
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" playbook_hash="" book="" lines stages=""
   while (($#)); do
     case "$1" in
     --playbook) playbook="${2:-}" && shift 2 ;;
@@ -1244,13 +1246,21 @@ run_start() {
     run_archive "$dir" "$(jq -r .state "$dir/status.json")" "$(jq -r '.note // ""' "$dir/status.json")"
   fi
   branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || echo "")
+  # A broken config does not stop the run: its message shows, and the run
+  # starts with no issues rather than failing over a field it can do without.
+  team=$(config_get linear.team "$tree") || team=""
   mkdir -p "$dir"
   # One step per non-empty line, a leading "1. " or "- " dropped, with the stage
   # on the same line of $stages, null without one. Step 1 opens with the run,
-  # so its work is counted as its own from the start.
+  # so its work is counted as its own from the start. The run's first issue is
+  # the first id of the repository's team in the branch name, in any case and
+  # whole, so anb-14 is never read out of anb-140; with no team, none.
   jq -n --arg tree "$tree" --arg branch "$branch" --arg playbook "$playbook" --arg goal "$goal" \
-    --arg now "$(now)" --arg steps "$lines" --arg stages "$stages" --arg ph "$playbook_hash" '{
+    --arg now "$(now)" --arg steps "$lines" --arg stages "$stages" --arg ph "$playbook_hash" --arg team "$team" '{
       version: 1, tree: $tree, branch: $branch, playbook: $playbook, goal: $goal,
+      issues: (if $team | test("^[A-Za-z0-9]+$")
+               then [$branch | ascii_upcase | match("(?<![A-Z0-9])" + ($team | ascii_upcase) + "-[0-9]+(?![0-9])") | .string]
+               else [] end),
       playbook_hash: (if $ph == "" then null else $ph end),
       state: "active",
       steps: (($stages | split("\n")) as $st | [$steps | split("\n") | to_entries[]
@@ -1279,6 +1289,22 @@ held_run_dir() { # held_run_dir <tree or ""> [any]: "any" also takes a run that 
     run_holding "$tree" >/dev/null || die "no active run in $tree"
   fi
   echo "$dir"
+}
+
+# Adds an issue id to the run's issues, after those already there, unless it is
+# one of them, when status.json is left untouched. A run from before issues has
+# no key, which jq reads as an empty list. A paused run stays paused.
+run_add_issue() { # run_add_issue <run dir> <ID>
+  jq -e --arg id "$2" '(.issues // []) | index([$id]) != null' "$1/status.json" >/dev/null && return 0
+  run_update "$1" '.issues = (.issues // []) + [$id]' --arg id "$2"
+}
+
+run_issue() {
+  local usage="usage: keel run issue add <ID>" dir
+  [[ "${1:-}" == add && $# -eq 2 ]] || die "$usage"
+  [[ "$2" =~ ^[A-Za-z]+-[0-9]+$ ]] || die "$2 is not an issue id, such as ABC-123"
+  dir=$(held_run_dir "") || exit 1
+  run_add_issue "$dir" "$(tr '[:lower:]' '[:upper:]' <<<"$2")"
 }
 
 # Why a step was skipped, from a fixed set so skips can be counted: the step
@@ -1424,8 +1450,9 @@ run() {
   stop) run_stop "$@" ;;
   pause) run_pause "$@" ;;
   decide) run_decide "$@" ;;
+  issue) run_issue "$@" ;;
   dir) held_run_dir "${1:-}" any ;;
-  *) die "usage: keel run start|step|stop|pause|decide|dir ..." ;;
+  *) die "usage: keel run start|step|stop|pause|decide|issue|dir ..." ;;
   esac
 }
 
@@ -1457,6 +1484,7 @@ status() {
     | [inputs
        | .stale = (.state == "active" and (.tree as $t | $stale | index($t) != null))
        | .stage = (if .current == null then null else .steps[.current - 1].stage end)
+       | .issues = (.issues // [])
        | select(.tree as $t | $path == "" or $path == $t or ($path | startswith($t + "/")))]' \
     "${files[@]}"
 }
@@ -1957,6 +1985,20 @@ ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <contracted: 
   SHIP_FACTS=$(jq -c --argjson e "$entry" '.after += [$e]' <<<"$SHIP_FACTS")
 }
 
+# After a commit, the id of the repository's team that starts its headline, as
+# written, joins the tree's active or paused run. Best effort, in a subshell so
+# even die stays inside it: the commit has landed, so nothing here may change
+# what keel ship does or how it exits.
+ship_join_issue() { # ship_join_issue <tree>
+  (
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ ]] || exit 0
+    id=$(git -C "$1" log -1 --format=%s | grep -oE "^${team^^}-[0-9]+") || exit 0
+    run_holding "$1" >/dev/null || exit 0
+    run_add_issue "$(run_dir "$1")" "$id"
+  ) >/dev/null 2>&1 || true
+}
+
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
   local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
@@ -2039,6 +2081,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     if [[ -n "$staged" ]]; then
       git -C "$tree" commit -q -F "$message" || die "git commit failed"
       ship_fact committed "$(git -C "$tree" rev-parse HEAD | jq -R .)"
+      ship_join_issue "$tree"
     elif [[ "$verb" == commit ]]; then
       ship_ask "nothing to commit in $(paste -sd' ' < <(printf '%s\n' "${files[@]}"))"
     fi

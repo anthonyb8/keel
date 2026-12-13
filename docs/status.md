@@ -25,6 +25,7 @@ A change that would break a reader bumps `version`.
 | `branch` | string | the branch the run started on, empty when detached |
 | `playbook` | string | the playbook the router matched, such as `bug-fix` |
 | `goal` | string | the goal as the router restated it |
+| `issues` | array | the issue ids the run works on, such as `ANB-140`, uppercase, each once, in the order they joined: the id in the branch name at `keel run start`, the id a `keel ship` commit headline starts with, and any `keel run issue add` names. `keel status` prints `[]` for a run started before issues, which has no `issues` key |
 | `state` | string | `active`, `paused`, `done`, `stopped` or `failed`; a run that stopped or failed on its own, by giving up or by its budget, stays listed until `keel run stop` archives it |
 | `reason` | string | set when a run ended on its own: `gave up` or `budget` |
 | `playbook_hash` | string or null | the sha256 of `method/playbooks/<playbook>.md` when the run started, so runs that followed different versions of a playbook can be told apart; null when there is no such file |
@@ -48,6 +49,11 @@ An archived run also has `ended_at` and `note`.
 
 - `keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]` starts a run in the current tree on step 1, with the playbook's numbered steps, word for word, each with the stage of the heading it sits under, read from the same version of the file its hash is taken from; `--steps <file>`, one step per line, gives them instead, as for a task no playbook fits. It refuses when an active or paused run holds the tree, unless `--replace`, which archives the old one as `stopped`.
 - `keel run step <n> doing|done|skip <code> [note] [--next]` moves a step on, and resumes a paused run; `--next` after `done` or a skip also starts step n+1 in the same update, and on the last step it is refused, changing nothing. A skip takes one of four codes, `not-applicable`, `already-done`, `user-said` or `blocked`, and any other is refused with the four listed.
+- `keel run issue add <ID>` adds an issue id, such as `ANB-144`, to the run's `issues`, uppercased, from any team and without asking Linear; an id already listed changes nothing and still exits 0.
+  It refuses a malformed id, and outside an active or paused run it fails with `no active run`; a paused run takes the id and stays paused.
+  Two other places add ids on their own.
+  `keel run start` adds the first id of the repository's team, its repo config's `linear.team`, found in the branch name in any case, so `feature/anb-140-export` starts the run with `ANB-140`; a new run starts with that id or none, never carrying ids over from an archived run.
+  `keel ship`, after it commits, adds the id of that team its headline starts with, written in capitals, such as `ANB-143` from `ANB-143 Fix the export timeout`; this is best effort, so a failure here never changes what `keel ship` does or its exit code.
 - `keel run pause` pauses the run; a resume note on stdin is kept in its folder as `resume.md`.
 - `keel run stop done|stopped|failed [--note <text>] [--tree <path>]` ends the run and archives it.
 - `keel provision [dir]` archives the run the tree's last lease left, if any, as above, before it provisions the tree.

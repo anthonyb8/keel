@@ -1008,11 +1008,11 @@ eq "status lists it with its playbook, goal, branch and state" '["bug-fix","The 
 eq "with the steps from the file, numbering and bullets dropped" '["Reproduce it.","Narrow the cause.","Fix it at the root."]' "$(st '[.[0].steps[].title]')"
 # The schema in docs/status.md: every field present, with its type. A missing
 # key reads as null in jq, so presence is checked by name.
-eq "status follows docs/status.md version 1" "true" "$(st '.[0] | (["version","tree","branch","playbook","playbook_hash","goal","state",
+eq "status follows docs/status.md version 1" "true" "$(st '.[0] | (["version","tree","branch","playbook","playbook_hash","goal","issues","state",
     "steps","current","started_at","updated_at","stale","attention","done_check","verifier","gate"] - keys) == []
   and .version == 1
   and (.tree|type) == "string" and (.branch|type) == "string" and (.playbook|type) == "string"
-  and (.goal|type) == "string" and (.state|IN("active","paused","done","stopped","failed"))
+  and (.goal|type) == "string" and .issues == [] and (.state|IN("active","paused","done","stopped","failed"))
   and (.steps|type) == "array" and all(.steps[]; (.title|type) == "string" and (.state|IN("pending","doing","done","skipped")) and has("reason") and has("skip_code") and .skip_code == null and (.attempts|type) == "array")
   and (.current == null or (.current|type) == "number")
   and all(.started_at, .updated_at; test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.stale|type) == "boolean"
@@ -1103,10 +1103,14 @@ section "runs are written whole"
 create R2 "$ACME" feature/run-2
 (cd "$R2" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null)
 f="$RUNS/${R2//[\/.]/-}/status.json"
-# A run recorded before attempts existed has no attempts key on its steps.
-jq 'del(.playbook_hash, .steps[].attempts)' "$f" >"$T/old-run.json" && mv "$T/old-run.json" "$f"
+# A run recorded before attempts existed has no attempts key on its steps, and
+# one from before issues no issues key.
+jq 'del(.playbook_hash, .steps[].attempts, .issues)' "$f" >"$T/old-run.json" && mv "$T/old-run.json" "$f"
+eq "status lists no issues for a run recorded before issues" "[]" "$("$K" status --json "$R2" | jq -c '.[0].issues')"
 (cd "$R2" && "$K" run step 1 doing)
+out=$(cd "$R2" && "$K" run issue add ANB-7 2>&1)
 eq "a run recorded before attempts starts recording them" "1" "$(jq '.steps[0].attempts | length' "$f")"
+eq "and one recorded before issues takes an issue, with no error" '|["ANB-7"]' "$out|$(jq -c .issues "$f")"
 (for _ in {1..60}; do (cd "$R2" && "$K" run step 1 doing && "$K" run step 1 "done") >/dev/null; done) &
 writer=$!
 torn=0
@@ -1131,6 +1135,23 @@ eq "a skip with a code and no note has a null reason" '["blocked",null]' "$(jq -
 (cd "$R2" && "$K" run start --playbook no-such-playbook --goal g --steps "$T/steps.md" >/dev/null)
 eq "a run for a playbook with no file records a null hash" "null" "$(jq -r .playbook_hash "$f")"
 (cd "$R2" && "$K" run stop stopped >/dev/null)
+
+# A branch holding the team's id inside a longer word, another team's id, and
+# two of the team's ids in mixed case: the run lists only the first whole one.
+git -C "$R2" switch -q -c fix/xanb-9-abc-7-Anb-140-anb-141
+in_r2() { (cd "$R2" && "$K" "$@"); }
+in_r2 run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null
+eq "a run starts with the first whole id of the repository's team in its branch, in capitals" '["ANB-140"]' "$(jq -c .issues "$f")"
+in_r2 run issue add abc-7
+eq "issue add takes any team's id, in capitals, after those listed" '["ANB-140","ABC-7"]' "$(jq -c .issues "$f")"
+inode=$(stat -c %i "$f")
+eq "adding a listed id again exits 0 and leaves status.json untouched" "0 $inode" "$(in_r2 run issue add Abc-7 && echo "$? $(stat -c %i "$f")")"
+out=$(in_r2 run issue add ANB140 2>&1) && rc=0 || rc=$?
+eq "a malformed id is refused, changing nothing" '1|keel: ANB140 is not an issue id, such as ABC-123|["ANB-140","ABC-7"]' "$rc|$out|$(jq -c .issues "$f")"
+in_r2 run pause </dev/null >/dev/null
+in_r2 run issue add ANB-150
+eq "a paused run takes an id and stays paused" '["ANB-140","ABC-7","ANB-150"] paused' "$(jq -c .issues "$f") $(jq -r .state "$f")"
+in_r2 run stop stopped >/dev/null
 
 # Steps from the playbook itself, and --next, in a tree of their own.
 create RN "$ACME" feature/run-next
@@ -1977,6 +1998,27 @@ mkdir -p "$SR/dir" && echo g >"$SR/dir/g.txt"
 res=$(ks_ commit --files dir --message "$T/ship-msg")
 eq "a directory in --files exits 2, staging nothing" "exit 2|--files names a directory, dir: name each file this work touched|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" diff --cached --name-only)"
+# ANB-156, the journey: a run lists the issues it works on, from its branch,
+# from what keel ship commits and from keel run issue add, each once.
+git -C "$SR" switch -q -c feature/anb-140-export
+(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" >/dev/null)
+issues() { "$K" status --json "$SR" | jq -c '.[0].issues'; }
+echo h >"$SR/h.txt" && printf 'ANB-143 Fix the export timeout\n\nWhy.\n' >"$T/ship-msg-h"
+res=$(ks_ commit --files h.txt --message "$T/ship-msg-h")
+eq "a run on an issue's branch lists it, then the issue a ship commit's headline starts with" 'exit 0|["ANB-140","ANB-143"]' \
+  "$(tail -1 <<<"$res")|$(issues)"
+(cd "$SR" && "$K" run issue add ANB-144 && "$K" run issue add ANB-144 && "$K" run issue add ANB-144)
+eq "keel run issue add lists an issue once however often it runs" '["ANB-140","ANB-143","ANB-144"]' "$(issues)"
+# A run folder ship cannot write to, so recording the issue fails after the commit has landed.
+chmod a-w "$(cd "$SR" && "$K" run dir)"
+echo i >"$SR/i.txt" && printf 'ANB-145 Fix the import\n\nWhy.\n' >"$T/ship-msg-i"
+res=$(ks_ commit --files i.txt --message "$T/ship-msg-i" 2>&1)
+chmod u+w "$(cd "$SR" && "$K" run dir)"
+eq "a ship commit whose issue cannot be recorded still exits 0 as committed" 'exit 0|committed|ANB-145 Fix the import|["ANB-140","ANB-143","ANB-144"]' \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(git -C "$SR" log -1 --format=%s)|$(issues)"
+(cd "$SR" && "$K" run stop "done" >/dev/null)
+res=$(cd "$SR" && "$K" run issue add ANB-144 2>&1; echo "exit $?")
+eq "outside a run keel run issue add fails with no active run" "exit 1|keel: no active run in $SR" "$(tail -1 <<<"$res")|$(sed '$d' <<<"$res")"
 acme_config
 rm -f "$T/stubs/gh"
 
