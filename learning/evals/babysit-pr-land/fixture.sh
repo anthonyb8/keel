@@ -43,6 +43,9 @@ mkdir -p "$HOME/.keel/you/repos"
 cat >"$HOME/.keel/you/repos/shop.toml" <<TOML
 match = ["$d/origin.git"]
 
+[branches]
+base = "main"
+
 [checks]
 fast = "./run-specs"
 
