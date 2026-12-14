@@ -80,6 +80,21 @@ push = "gh pr comment {pr} --body '@coderabbitai review'"
 # Runs after a pull request is opened.
 pr = "gh pr comment {pr} --body '@coderabbitai review'"
 
+[review]
+# The review bot's login, whose threads and reviews /keel-babysit answers; the
+# review itself is asked for by the after-commands above.
+bot = "coderabbitai"
+# Asks the review bot for its rate limit.
+limit = "gh pr comment {pr} --body '@coderabbitai rate limit'"
+
+[merge]
+# Adds a pull request into the base to the merge queue; only `keel queue` runs it.
+queue = "gh pr comment {pr} --body '@mergifyio queue'"
+# Which queue that is, so `keel pr wait` can read it: only "mergify" so far.
+queue_kind = "mergify"
+# The checks the queue admits a pull request on; unset, every check counts.
+admit = ["Quick gate", "Code / docs / Linear linkage"]
+
 [repo]
 # The roles a change can be seen as.
 roles = ["admin", "member"]

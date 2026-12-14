@@ -38,7 +38,7 @@ A change that would break a reader bumps `version`.
 | `started_at`, `updated_at` | string | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `stale` | boolean | an active run whose tree had no live process at the last `keel sweep` |
 | `attention` | number | the count of rows in the run's `decisions.tsv` flagged for attention |
-| `done_check` | object or null | the last done check the Stop hook ran: `{exit, passed, head, at, tail}`, with `tail` the output's last 40 lines |
+| `done_check` | object or null | the last done check the Stop hook or `keel run stop done` ran: `{exit, passed, head, at, tail}`, with `tail` the output's last 40 lines |
 | `contract_hash` | string or null | the sha256 of the run's `contract.md` when it started; null for a run with no contract |
 | `verifier` | object or null | the last `keel-verifier`'s verdict, recorded by the SubagentStop hook: `{verdict, tree, at, findings}`, with `tree` the `HEAD^{tree}` it judged |
 | `gate` | null | no longer written, since keel has no gate; kept so readers of version 1 see the field they expect |
@@ -56,6 +56,8 @@ An archived run also has `ended_at` and `note`.
   `keel ship`, after it commits, adds the id of that team its headline starts with, written in capitals, such as `ANB-143` from `ANB-143 Fix the export timeout`; this is best effort, so a failure here never changes what `keel ship` does or its exit code.
 - `keel run pause` pauses the run; a resume note on stdin is kept in its folder as `resume.md`.
 - `keel run stop done|stopped|failed [--note <text>] [--tree <path>]` ends the run and archives it.
+  A contracted run stops as `done` only once its done check has passed at HEAD: with no pass recorded there, keel runs the check itself, records it in `done_check` and `decisions.tsv` as the Stop hook does, and archives the run on a pass, or refuses on a fail, flagged for attention, leaving the run as it was.
+  A contract changed since the run started is never run, and the stop is refused.
 - `keel provision [dir]` archives the run the tree's last lease left, if any, as above, before it provisions the tree.
 
 ## Verdicts outside a run
@@ -74,7 +76,7 @@ The verifier rounds a change took before it passed are counted from it, one per 
 
 Each keel script a step calls appends one line per call to `~/.local/state/keel/events.jsonl`, so what each script settles, and why it hands work back, can be counted.
 Each line is `{at, cmd, args, exit, reason, ms, tree, playbook, step}`: the subcommand and its arguments, the exit code (0 settled, 2 handed to the agent, 1 broke), the exit-2 reason or the error, null on exit 0, how long it took in milliseconds, the tree it ran in, and the playbook and step (the run's `current`) of the tree's active run, null when it has none.
-`keel run`, `linear`, `issue`, `verdict`, `verify-brief`, `stack`, `ship` and `merge` write it, with `cmd` the command and its verb, such as `run step` or `linear get`; each script added later calls the same helper.
+`keel run`, `linear`, `issue`, `verdict`, `verify-brief`, `stack`, `ship`, `merge`, `queue` and `pr` write it, with `cmd` the command and its verb, such as `run step`, `linear get` or `pr wait`; each script added later calls the same helper.
 The step is the run's `current` once the call has finished, so `run step 3 done` records the step after it, and `run stop` records none.
 Hooks and `keel status`, which run on every tool call or are polled, write nothing of their own; a git-guard refusal shows as the `run decide` it records.
 Writing the line never changes the script's own exit code or output.
@@ -89,6 +91,10 @@ A stale run is listed by `keel sweep` and never cleared by it: `keel run stop st
 A run started with `--contract <file>` copies the contract into its folder and records its hash; `trust/contract.md` is the template.
 The Stop hook runs the contract's `done:` command when the session tries to end its turn, and blocks the turn until it passes, `giveup.md` exists in the run's folder, or the `budget:` is spent.
 A contract changed since the run started blocks the turn, and its command is never run.
+A contract whose header says `lands: true` has a done check that reads the PR's state on GitHub, such as `keel pr wait --for 0`, which fails until the merge by design, or `keel pr wait --for 0 --until ready`, which fails until the PR is ready.
+`keel verify-brief` names that check without running it, saying its failing is not a finding, so the verifier judges the change against the issue's acceptance; the Stop hook still runs it, and its block tells the session to wait with `keel pr wait` or end the run on a critical stop.
+`keel run start --contract` refuses any other value of `lands:`.
+`/keel-babysit` starts its run with one of two fixed contracts, `method/skills/keel-babysit/contract.md` for `merge` and `contract-hold.md` for `hold`, the only contracts started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
 
 `decisions.tsv` in the run's folder has one row per decision, tab-separated: time, step, decision, why, evidence, result, and `yes` when it is flagged for attention.
 A verifier's row has `verifier: pass` or `verifier: fail` as its decision and `HEAD^{tree} <hash> agent <id>` as its evidence; its provisional fail has the result `provisional fail`, and only its first is logged.
@@ -100,6 +106,29 @@ In a tree with an active contracted run, git-guard holds commits, pushes and PRs
 `commit` allows `git commit` on the run's branch (never `--amend`), and `git commit-tree` and `git update-ref refs/heads/<run branch>`.
 `push` allows only `git push -u origin HEAD:<run branch>`, never forced, never a protected branch.
 `draft-pr` allows only `gh pr create --draft --base <the base>`.
+`pr` allows `gh pr create --base <the base>`, with or without `--draft`, and with both granted `pr` wins.
+`pr` also runs the repo config's after-commands on every push and PR in the run, as `keel ship` runs them outside one; each still goes to git-guard first.
+git-guard does not itself gate `gh pr comment`, the form an after-command such as asking a review bot to look again usually takes, except one that posts to the merge queue's bot, below.
+`queue` allows `keel queue`, which posts the repo config's `merge.queue` command on a PR verified at its head; in a run without it git-guard refuses `keel queue`.
+`merge` allows `keel merge`, which in a run also exits 2 unless the PR is verified at its head: local HEAD is the PR's head and `keel verdict` passes for it; in a run without it git-guard refuses `keel merge`, and `keel merge` itself exits 2 before merging.
 A push or PR also needs a passing `verifier` recorded against the `HEAD^{tree}` being sent, so a commit that leaves the tree unchanged keeps it, and any code change needs it again.
-`gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants.
+`gh pr merge`, `ready`, `close` and `reopen`, retargeting a PR, and deleting a branch or tag are refused in a run whatever the grants: a run merges only through `keel merge`.
+Once `contract.md` no longer matches the `contract_hash` recorded when the run started, none of its grants hold: git-guard refuses every step that needs one, and `keel ship`, `keel queue` and `keel merge` exit 2 before doing anything, each saying the contract changed.
 Each refusal is logged to `decisions.tsv`, flagged for attention.
+
+## The merge queue
+
+`keel queue` is the only way a PR enters the merge queue the repo config's `merge.queue` names, in a run or not.
+git-guard takes the queue's bot from the first `@word` of `merge.queue`, such as `mergifyio` in `gh pr comment {pr} --body '@mergifyio queue'`, and refuses any `gh pr comment`, `gh pr review`, `gh issue comment` or `gh api` call whose body mentions it.
+A mention counts anywhere in the body, in any case, when it is the bot's word or either is a prefix of the other and the shorter has at least 6 characters, so `@Mergify` and `@mergifyio` catch each other while `@me` and `@merge` do not.
+The body is read from `--body` or `-b`, the file `--body-file` or `-F` names, and `gh api`'s `-f`, `-F`, `--field`, `--raw-field` and `--input`, a `-F` value starting with `@` read from its file.
+What it cannot read before the call runs is refused too: a body from stdin, a body file that does not exist yet or that the same Bash call could rewrite first, and a body holding `$(`, a backtick or `$VAR`.
+gh's own flags before its command, such as `gh -R o/r pr comment`, are read past, and so are `command`, `exec` and `env` in front of gh and a path to it, such as `/usr/bin/gh`.
+A wrapper such as `bash -c` that runs gh and names the bot is refused, and so is a `gh alias` naming it, since the alias would later post under a name git-guard cannot tie to it.
+An alias is read from the line for `gh alias set` and from the file `gh alias import` names; one set or imported from stdin is refused, since git-guard cannot read it.
+An alias defined before, or written into gh's config by other means, is out of its sight.
+`keel queue`'s own command reaches git-guard marked with a `keel_origin` field Claude Code's hook input never carries, which lets it past this rule alone.
+In a run the refusal is logged to `decisions.tsv`, flagged for attention.
+git-guard sees only Bash calls that run gh, so it cannot close every way round: a request to GitHub's API that does not go through gh, such as `curl` with `gh auth token`, or a gh call inside a script file, gets through.
+Outside a run it matches what it recognises as a call to gh, so a launcher it does not name, such as `nice gh` or `xargs gh` with the body in a file, also gets through; inside a run any wrapper around gh is refused whatever it names.
+The rule is a guard against a session queueing by mistake, not a sandbox.

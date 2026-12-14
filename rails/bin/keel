@@ -68,8 +68,24 @@
 #                             after.push or after.pr; else exit 2 and why
 #   keel merge <squash|commit> [n]
 #                             merge PR n, else the current branch's, with that method once it is
-#                             ready and GitHub and the repo config's branches.merge allow it; else
-#                             exit 2 and why
+#                             ready and GitHub and the repo config's branches.merge allow it; in a
+#                             contracted run only under the merge grant and verified at its head;
+#                             else exit 2 and why
+#   keel queue [n]            add PR n, else the current branch's, to the merge queue the repo
+#                             config's merge.queue names, once it is open, ready, into the base and
+#                             verified at its head, which local HEAD must be; else exit 2 and why
+#   keel pr wait [n] [--for <duration>] [--every <duration>] [--until <merged|ready>]
+#                             wait on PR n, else the current branch's, looking every --every (default
+#                             60s) for up to --for (default 8m, at most the done check's 10m): exit 0
+#                             once GitHub says merged; 1 at once when it closes unmerged or the
+#                             queue (merge.queue_kind, mergify by default) says it left the queue
+#                             since the last ask to queue it, with the queue's reason; 2 with no PR or
+#                             a queue kind keel cannot read; 3 when the time runs out, with what the
+#                             queue last said; --for 0 looks once, as a contract's done check.
+#                             --until ready exits 0 once the PR is open, not a draft and its checks
+#                             passed (those merge.admit names, else all), and 1 at once on a failed one
+#   keel pr threads [n]       PR n's, else the current branch's, unresolved review threads that are
+#                             not outdated, and each reviewer's latest review with a body, as JSON
 #   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
 #                             print its path; a tree already holding it moves to the PR's current head;
 #                             a PR from a fork exits 2
@@ -1184,7 +1200,7 @@ run_holding() {
 }
 
 run_start() {
-  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" playbook_hash="" book="" lines stages=""
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" out playbook_hash="" book="" lines stages=""
   while (($#)); do
     case "$1" in
     --playbook) playbook="${2:-}" && shift 2 ;;
@@ -1233,7 +1249,9 @@ run_start() {
   # A done check that already passes would let the run end before any work.
   if [[ -n "$contract" ]]; then
     done_cmd=$(contract_check "$contract") || exit 1
-    if [[ "$(run_done_check "$tree" "$done_cmd" | head -1)" == 0 && "$allow_passing" == 0 ]]; then
+    # Read it whole first: a pipe into head would close early on run_done_check's output.
+    out=$(run_done_check "$tree" "$done_cmd")
+    if [[ "$(head -1 <<<"$out")" == 0 && "$allow_passing" == 0 ]]; then
       die "the contract's done check already passes, so it cannot tell when the work is done; make it fail today, or pass --allow-passing"
     fi
   fi
@@ -1372,7 +1390,7 @@ run_archive() { # run_archive <run dir> <state> <note>
 }
 
 run_stop() {
-  local state="${1:-}" note="" tree="" dir
+  local state="${1:-}" note="" tree="" dir run_tree head done_cmd out code
   case "$state" in
   done | stopped | failed) shift ;;
   *) die "usage: keel run stop done|stopped|failed [--note <text>] [--tree <path>]" ;;
@@ -1386,12 +1404,27 @@ run_stop() {
   done
   dir=$(held_run_dir "$tree" any) || exit 1
   # A contracted run is done only when its done check has passed on the code
-  # as it stands, which the Stop hook records as the turn ends; the agent
-  # cannot declare it done first.
-  if [[ "$state" == "done" && "$(jq -r '.contract_hash // ""' "$dir/status.json")" != "" ]] &&
-    ! jq -e --arg head "$(git -C "$(jq -r .tree "$dir/status.json")" rev-parse HEAD 2>/dev/null)" \
-      '.done_check.passed == true and .done_check.head == $head' "$dir/status.json" >/dev/null; then
-    die "this run's done check has not passed at HEAD, so it is not done: end your turn and the Stop hook runs it, or stop the run as stopped or failed"
+  # as it stands. With no pass recorded at HEAD, keel runs the check itself and
+  # records it as the Stop hook does, so a run that lands a PR can end the
+  # moment it merges; the agent still cannot declare it done.
+  if [[ "$state" == "done" && "$(jq -r '.contract_hash // ""' "$dir/status.json")" != "" ]]; then
+    run_tree=$(jq -r .tree "$dir/status.json")
+    head=$(git -C "$run_tree" rev-parse HEAD 2>/dev/null || true)
+    if ! jq -e --arg head "$head" '.done_check.passed == true and .done_check.head == $head' "$dir/status.json" >/dev/null; then
+      ! contract_changed "$dir" || die "this run's contract changed after it started, so its done check was not run and it is not done: put the contract back as approved, or stop the run as stopped or failed"
+      done_cmd=$(contract_field "$dir/contract.md" "done")
+      out=$(run_done_check "$run_tree" "$done_cmd")
+      code=$(head -1 <<<"$out")
+      out=$(tail -n +2 <<<"$out")
+      run_update "$dir" '.done_check = {exit: $code, passed: ($code == 0), head: $head, at: $now, tail: $tail}' \
+        --argjson code "$code" --arg head "$head" --arg tail "$out"
+      if [[ "$code" != 0 ]]; then
+        log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "fail, exit $code" yes
+        die "this run's done check \`$done_cmd\` fails at HEAD (exit $code), so it is not done: keep going, or stop the run as stopped or failed${out:+
+$out}"
+      fi
+      log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "pass" ""
+    fi
   fi
   run_archive "$dir" "$state" "$note"
   echo "run $state; archived"
@@ -1519,6 +1552,12 @@ contract_field() { # contract_field <file> <key>
   ' "$1"
 }
 
+# Whether the run's contract no longer matches the hash recorded when the run
+# started, in which case none of its grants hold.
+contract_changed() { # contract_changed <run dir>
+  [[ "$(sha256sum "$1/contract.md" | cut -d' ' -f1)" != "$(jq -r .contract_hash "$1/status.json")" ]]
+}
+
 # A budget such as 4h, 90m, 1h30m or 45s, in seconds.
 budget_seconds() {
   local b="$1" total=0 n u
@@ -1547,11 +1586,49 @@ contract_check() {
   grants=$(contract_field "$file" grants)
   for g in ${grants//,/ }; do
     case "$g" in
-    none | commit | push | draft-pr) ;;
-    *) die "grants: $g is not none, or one of commit, push, draft-pr" ;;
+    none | commit | push | draft-pr | pr | queue | merge) ;;
+    *) die "grants: $g is not none, or one of commit, push, draft-pr, pr, queue, merge" ;;
     esac
   done
+  case "$(contract_field "$file" lands)" in
+  "" | true) ;;
+  *) die "lands: $(contract_field "$file" lands) is not true; leave the line out when the done check does not wait on a PR landing" ;;
+  esac
   echo "$done_cmd"
+}
+
+# Whether the run's contract says its done check measures a PR landing, such
+# as `keel pr wait --for 0`, or its being ready, which fails by design until then.
+contract_lands() { # contract_lands <contract file>
+  [[ "$(contract_field "$1" lands)" == true ]]
+}
+
+# In a contracted run holding the tree, hands the step back with exit 2 unless
+# the contract grants it and is unchanged since the run started, as keel queue
+# and keel merge need. Outside a contracted run it does nothing.
+need_grant() { # need_grant <tree> <grant>
+  local dir g
+  in_contracted_run "$1" || return 0
+  dir=$(run_dir "$1")
+  ! contract_changed "$dir" || merge_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
+  for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != "$2" ]] || return 0; done
+  merge_ask "the run's contract does not grant \`$2\`"
+}
+
+# Whether a contracted run holds the tree.
+in_contracted_run() { # in_contracted_run <tree>
+  run_holding "$1" >/dev/null && [[ -f "$(run_dir "$1")/contract.md" ]]
+}
+
+# Hands the step back with exit 2 unless local HEAD is the PR's head and keel
+# verdict passes for it, since the verdict is for local HEAD's code.
+need_verified_head() { # need_verified_head <tree> <PR head oid> <command to run again>
+  local out
+  [[ "$(git -C "$1" rev-parse HEAD)" == "$2" ]] || merge_ask "local HEAD is not the PR's head, ${2:0:12}: check it out, then /keel-verify"
+  if ! out=$(cd "$1" && verdict 2>&1); then
+    merge_fact verdict "$(jq -Rs . <<<"$out")"
+    merge_ask "no passing verdict at the PR's head: run /keel-verify, then $3 again"
+  fi
 }
 
 # Runs the done command from the tree's root with a timeout; prints its exit
@@ -1600,7 +1677,7 @@ run_decide() {
 # or the budget is spent; otherwise it is blocked with the failing output. A
 # contract changed since the run started is never run.
 hook_stop() {
-  local input cwd tree dir done_cmd code out tail budget started elapsed
+  local input cwd tree dir done_cmd code out tail budget started elapsed why
   input=$(cat)
   cwd=$(jq -r .cwd <<<"$input")
   tree=$(tree_of "$cwd" 2>/dev/null) || return 0
@@ -1608,7 +1685,7 @@ hook_stop() {
   [[ -f "$dir/contract.md" && -f "$dir/status.json" ]] || return 0
   [[ "$(jq -r .state "$dir/status.json")" == active ]] || return 0
 
-  if [[ "$(sha256sum "$dir/contract.md" | cut -d' ' -f1)" != "$(jq -r .contract_hash "$dir/status.json")" ]]; then
+  if contract_changed "$dir"; then
     log_row "$dir" "contract changed mid-run" "its hash no longer matches the one recorded at start" "$dir/contract.md" "blocked; done check not run" yes
     jq -n --arg r "The run's contract at $dir/contract.md changed after the run started, so its done check was not run. Put the contract back as it was approved, or stop and ask for a new run." \
       '{decision: "block", reason: $r}'
@@ -1637,12 +1714,27 @@ hook_stop() {
     started=$(date -d "$(jq -r .started_at "$dir/status.json")" +%s)
     elapsed=$(($(date +%s) - started))
     if ((elapsed >= $(budget_seconds "$budget"))); then
-      log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; giveup.md asked for" yes
+      # A run that lands a PR reports instead of writing a give-up file.
+      if contract_lands "$dir/contract.md"; then
+        why="Report where it got to and why the PR has not merged, or become ready when that is what the done check waits for."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; a report asked for" yes
+      else
+        why="Write $dir/giveup.md saying where it got to and why it is stuck."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; giveup.md asked for" yes
+      fi
       run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("ended") | .state = "failed" | .reason = "budget"'
-      jq -n --arg r "The run's budget of $budget is spent and the done check still fails, so the run has failed. Write $dir/giveup.md saying where it got to and why it is stuck." \
+      jq -n --arg r "The run's budget of $budget is spent and the done check still fails, so the run has failed. $why" \
         '{systemMessage: $r}'
       return 0
     fi
+  fi
+  # A run that lands a PR waits for the merge in a call of its own, and ends on
+  # a critical stop with `keel run stop stopped`, not a give-up file.
+  if contract_lands "$dir/contract.md"; then
+    jq -n --arg r "The done check \`$done_cmd\` fails (exit $code), since the PR has not merged, or is not ready when that is what it waits for: $tail
+
+Wait for it with \`keel pr wait\` in a Bash call of its own, rather than ending the turn, or on a critical stop log it with \`keel run decide ... --attention\` and end the run with \`keel run stop stopped --note <why>\`." '{decision: "block", reason: $r}'
+    return 0
   fi
   jq -n --arg r "The done check \`$done_cmd\` fails (exit $code): $tail
 
@@ -1863,7 +1955,13 @@ verify_brief() {
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
     done_cmd=$(contract_field "$dir/contract.md" "done")
   fi
-  if [[ -n "$done_cmd" ]]; then
+  if [[ -n "$done_cmd" ]] && contract_lands "$dir/contract.md"; then
+    # It reads GitHub, not the code, so it is neither run nor cached here.
+    echo "done check: $done_cmd"
+    echo "  not run: the contract says lands: true, so this check reads the PR on GitHub, passing only once the PR merges, or is ready when the check waits for that, and fails until then by design."
+    echo "  Its failing is not a finding: judge the change against the issue's acceptance."
+    BRIEF_SUMMARY+=("done check: not run, since the contract lands a PR")
+  elif [[ -n "$done_cmd" ]]; then
     brief_check "done check" "$done_cmd" "$tree" "$code" "$dirty"
   else
     echo "done check: none"
@@ -1946,10 +2044,14 @@ ship_ask() { # ship_ask <reason>: hands the ship to the agent, saying first what
   exit 2
 }
 
-guard_why() { # guard_why <tree> <command>: git-guard's reason for refusing the command, empty when it lets it through
+# keel's own commands reach git-guard as Claude Code's would, as a PreToolUse
+# event. An origin, which Claude Code's hook input never carries, marks the one
+# command keel queue posts, so only its merge queue rule lets it through.
+guard_why() { # guard_why <tree> <command> [origin]: git-guard's reason for refusing the command, empty when it lets it through
   local out
-  out=$(jq -n --arg c "$2" --arg d "$1" \
-    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | hook_git_guard) || return 1
+  out=$(jq -n --arg c "$2" --arg d "$1" --arg o "${3:-}" \
+    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}
+      + (if $o == "" then {} else {keel_origin: $o} end)' | hook_git_guard) || return 1
   jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out"
 }
 
@@ -1962,18 +2064,18 @@ ship_guard() { # ship_guard <tree> <command...>: asks git-guard about the comman
 # An after-command runs once the push or the PR it follows has landed, so it
 # can never undo either: its result goes into the facts and keel ship still
 # succeeds. git-guard sees the command as it will run, and a refusal, or a
-# git-guard that fails, runs nothing. A contract's grants never cover one, so
-# inside a contracted run it is only reported.
+# git-guard that fails, runs nothing. Inside a contracted run only the `pr`
+# grant covers one, so in a run without it it is only reported.
 AFTER_TIMEOUT=120
 
-ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <contracted: true|false>
+ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <skip: true in a contracted run without `pr`>
   local cmd why result entry
   cmd=${2//'{pr}'/"$(printf '%q' "$3")"}
   entry=$(jq -cn --arg on "$1" --arg c "$cmd" --arg pr "$3" '{on: $on, command: $c, pr: ($pr | tonumber? // $pr)}')
   if [[ ! "$3" =~ ^[0-9]+$ ]]; then
     entry=$(jq -c '.skipped = "keel could not tell the PR number from gh"' <<<"$entry")
   elif [[ "$5" == true ]]; then
-    entry=$(jq -c '.skipped = "a contracted run, whose grants never cover an after-command"' <<<"$entry")
+    entry=$(jq -c '.skipped = "a contracted run that does not grant `pr`, which alone covers an after-command"' <<<"$entry")
   elif ! why=$(guard_why "$4" "$cmd"); then
     entry=$(jq -c '.refused = "git-guard failed on it"' <<<"$entry")
   elif [[ -n "$why" ]]; then
@@ -2045,7 +2147,7 @@ ship_unlinked_fact() { # ship_unlinked_fact <tree> <PR url or branch>
 
 ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
   local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
-  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false sha out staged extra base prs='[]' open="" url f
+  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false pr_run=false draft_only=false g sha out staged extra base="" prs='[]' open="" url f
   local after_push="" after_pr="" n missing=""
   local -a files=() draft=()
   event_start "ship${1:+ $1}" "$@"
@@ -2081,6 +2183,13 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   if grep -qxF "$branch" <<<"$protected"; then ship_ask "$branch is protected: nothing ships from it"; fi
   dir=$(run_dir "$tree")
   if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then contracted=true; fi
+  # A run granting `pr` opens a ready PR and runs the after-commands; any other
+  # contracted run opens a draft and only reports them.
+  if [[ "$contracted" == true ]]; then
+    ! contract_changed "$dir" || ship_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
+    for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != pr ]] || pr_run=true; done
+    [[ "$pr_run" == true ]] || draft_only=true
+  fi
   [[ "$contracted" == false || -z "$skip" ]] || ship_ask "a contracted run cannot skip verifying"
   [[ "$verb" == commit ]] || git -C "$tree" remote get-url origin >/dev/null 2>&1 || ship_ask "the repository has no origin to push to"
   # The after-commands are read before anything is committed or pushed, so a
@@ -2096,13 +2205,26 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
     [[ -n "$base" ]] || ship_ask "neither the repo config nor origin names a base for the PR"
     ship_fact base "$(jq -R . <<<"$base")"
-    prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName) || die "gh could not list PRs from $branch"
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
     ship_fact prs "$prs"
     open=$(jq -r --arg b "$base" '[.[] | select(.state == "OPEN" and .baseRefName == $b)][0].url // empty' <<<"$prs")
     if [[ -z "$open" ]]; then
       [[ "$prs" == "[]" ]] || ship_ask "$branch already has a closed, merged or differently based PR"
       [[ -n "$title" && -n "$body" ]] || die "$usage"
       [[ -f "$body" ]] || die "no such body file: $body"
+    fi
+  fi
+  # after.push runs for each PR open from the branch, so for push they are
+  # listed before anything is committed or pushed; pr listed them above.
+  if [[ "$verb" == push && (-n "$after_push" || "$pr_run" == true) ]]; then
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
+  fi
+  # A run that may open a ready PR still cannot mark a draft ready, so a draft
+  # open into the base stops it before anything is committed or pushed.
+  if [[ "$pr_run" == true && "$verb" != commit ]]; then
+    [[ -n "$base" ]] || base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
+    if jq -e --arg b "$base" 'any(.[]; .state == "OPEN" and .baseRefName == $b and .isDraft)' <<<"$prs" >/dev/null; then
+      ship_ask "the open PR is a draft and a run cannot mark it ready"
     fi
   fi
 
@@ -2150,11 +2272,6 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     [[ "$(git -C "$tree" rev-list --count "origin/$branch..HEAD")" == 0 && "$verb" == push ]]; then
     ship_ask "nothing to push: origin/$branch is already at HEAD"
   fi
-  # after.push runs for each PR open from the branch, so for push they are
-  # listed before pushing; pr listed them above.
-  if [[ "$verb" == push && -n "$after_push" ]]; then
-    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url) || die "gh could not list PRs from $branch"
-  fi
   ship_guard "$tree" git push -u origin "HEAD:$branch"
   out=$(git -C "$tree" push -q -u origin "HEAD:$branch" 2>&1) || die "git push failed: $out"
   ship_fact pushed true
@@ -2162,7 +2279,7 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
   # The PR into the base, unless one is already open, which is left as it is
   # and counts as a push. A new PR runs after.pr only.
   if [[ "$verb" == pr && -z "$open" ]]; then
-    [[ "$contracted" == false ]] || draft=(--draft)
+    [[ "$draft_only" == false ]] || draft=(--draft)
     # Each issue of the branch the body does not link, read after the commit
     # above, gets one Fixes line after a blank line at the end of the body gh
     # reads on stdin, so Linear moves it with the PR; the agent's own file is
@@ -2180,13 +2297,13 @@ ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--t
     } | gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file - 2>&1) ||
       die "gh could not open the PR: $url"
     url=$(tail -1 <<<"$url")
-    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$contracted"
+    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$draft_only"
     jq -n --argjson f "$SHIP_FACTS" --arg u "$url" '{result: "opened", pr: $u} + $f'
     return 0
   fi
   if [[ -n "$after_push" ]]; then
     for n in $(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$prs"); do
-      ship_after push "$after_push" "$n" "$tree" "$contracted"
+      ship_after push "$after_push" "$n" "$tree" "$draft_only"
     done
   fi
   ship_unlinked_fact "$tree" "${open:-$branch}"
@@ -2217,7 +2334,7 @@ merge_protection() { # merge_protection <branch>
 }
 
 merge_pr() { # merge_pr <squash|commit> [PR number]
-  local usage="usage: keel merge <squash|commit> [PR number]" method n pr target head oid repo rules protection others checks state after out now_oid want takes
+  local usage="usage: keel merge <squash|commit> [PR number]" method n pr target head oid repo rules protection others checks state after out now_oid want takes tree
   event_start merge "$@"
   case "${1:-}" in
   squash) method=squash ;;
@@ -2225,6 +2342,10 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
   *) die "$usage" ;;
   esac
   [[ $# -eq 1 || ($# -eq 2 && "$2" =~ ^[0-9]+$) ]] || die "$usage"
+  # Inside a contracted run it merges only under the `merge` grant, before
+  # asking GitHub anything; outside one the user's ask is the gate.
+  tree=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  [[ -z "$tree" ]] || need_grant "$tree" merge
   local fields=number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision
   if [[ $# -eq 2 ]]; then
     pr=$(gh pr view "$2" --json "$fields") || die "gh could not read PR #$2"
@@ -2249,6 +2370,8 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
   fi
   [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
   [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
+  # In a run, the code merged is the code a verifier passed.
+  if [[ -n "$tree" ]] && in_contracted_run "$tree"; then need_verified_head "$tree" "$oid" "keel merge $1"; fi
 
   # Ready: every check passed or was skipped, a clean merge state, no changes
   # requested. A skipped check counts as passed, as GitHub counts a skipped
@@ -2309,6 +2432,294 @@ merge_pr() { # merge_pr <squash|commit> [PR number]
     ;;
   *) die "after the merge the PR is $(jq -r .state <<<"$after")" ;;
   esac
+}
+
+# keel queue enters a PR into the merge queue the repo config names, such as
+# Mergify's `@mergifyio queue` comment, only once the PR is open, not a draft,
+# into the base, and verified at its head: local HEAD is the PR's head and
+# keel verdict passes for it. The command goes to git-guard marked as keel
+# queue's own, since git-guard refuses it from anywhere else, then runs once
+# from the tree's top. Exit 0 means it was posted, not that the queue took the
+# PR; the queue's own checks go into the facts and are never waited on. A state
+# it cannot settle exits 2 with why, as keel merge does, and a command that
+# fails or is refused exits 1, never retried.
+queue_pr() { # queue_pr [PR number]
+  local usage="usage: keel queue [PR number]" tree cmd base pr n oid checks now_oid why result code
+  event_start queue "$@"
+  [[ $# -eq 0 || ($# -eq 1 && "$1" =~ ^[0-9]+$) ]] || die "$usage"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  cmd=$(config_get merge.queue "$tree") || merge_ask "keel cannot read the merge queue: \`keel config\` says why"
+  [[ -n "$cmd" ]] || merge_ask "the repository names no merge queue: set merge.queue in its repo config"
+  need_grant "$tree" queue
+  base=$(config_get branches.base "$tree") || merge_ask "keel cannot tell the base: \`keel config\` says why"
+
+  local fields=number,title,url,state,isDraft,baseRefName,headRefName,headRefOid
+  if [[ $# -eq 1 ]]; then
+    pr=$(cd "$tree" && gh pr view "$1" --json "$fields") || die "gh could not read PR #$1"
+  else
+    pr=$(cd "$tree" && gh pr view --json "$fields" 2>/dev/null) || merge_ask "no PR for the current branch: name one"
+  fi
+  n=$(jq -r .number <<<"$pr")
+  oid=$(jq -r .headRefOid <<<"$pr")
+  merge_fact pr "$(jq -c '{number, title, url, head: .headRefName, target: .baseRefName, oid: .headRefOid, state, draft: .isDraft}' <<<"$pr")"
+  [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
+  [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
+  [[ "$(jq -r .baseRefName <<<"$pr")" == "$base" ]] || merge_ask "the PR goes into $(jq -r .baseRefName <<<"$pr"), not the base, $base"
+
+  need_verified_head "$tree" "$oid" "keel queue"
+  checks=$(cd "$tree" && gh pr checks "$n" --json name,bucket,link 2>/dev/null) || true
+  merge_fact checks "${checks:-[]}"
+
+  cmd=${cmd//'{pr}'/"$(printf '%q' "$n")"}
+  merge_fact command "$(jq -cn --arg c "$cmd" '$c')"
+  now_oid=$(cd "$tree" && gh pr view "$n" --json headRefOid -q .headRefOid) || die "gh could not read PR #$n again"
+  [[ "$now_oid" == "$oid" ]] || merge_ask "the head moved while it was being checked"
+  why=$(guard_why "$tree" "$cmd" queue) || die "git-guard failed on: $cmd"
+  if [[ -n "$why" ]]; then
+    EVENT_REASON="git-guard refused \`$cmd\`: $why"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "refused", reason: $r} + $f'
+    exit 1
+  fi
+  result=$(run_done_check "$tree" "$cmd" "$AFTER_TIMEOUT")
+  code=$(head -1 <<<"$result")
+  merge_fact exit "$code"
+  merge_fact output "$(tail -n +2 <<<"$result" | jq -Rs 'rtrimstr("\n")')"
+  if [[ "$code" != 0 ]]; then
+    EVENT_REASON="the queue command exited $code"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "failed", reason: $r} + $f'
+    exit 1
+  fi
+  jq -n --argjson f "$MERGE_FACTS" '{result: "requested"} + $f'
+}
+
+# keel pr wait watches a PR until it settles. The skill that lands a branch
+# waits with it in a Bash call of its own; a contract's done check runs it with
+# --for 0, which looks once, since the verifier, `keel run start` and the Stop
+# hook all run the done check and none of them should sleep. Only GitHub's
+# MERGED is a merge; --until ready waits instead for the PR to be ready to
+# land, which /keel-babysit hold's done check takes. Mergify's word comes from
+# the payload block it keeps in its status comments, which is not a public
+# contract, so a block that does not parse or a state it does not know means
+# keep waiting. Mergify edits a status comment in place, so the last comment
+# holding a block is its latest word.
+PR_WAIT_FOR=480
+PR_WAIT_EVERY=60
+
+# One poll's reading of `gh pr view --json number,url,state,comments`, with $qb
+# the body the repo config's merge.queue posts: merged, closed, dequeued, or
+# waiting with what the queue last said. A dequeue counts only when it left
+# after the newest ask for a queue, so an earlier attempt's payload does not
+# read as a second dequeue once the PR is queued again.
+PR_WAIT_JQ='
+def epoch: [try (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<f>[.][0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+  | (.d + "Z" | fromdateiso8601) + ("0" + (.f // "") | tonumber)
+    - (if .z == "Z" then 0 else (if .z[0:1] == "-" then -1 else 1 end) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end))] | .[0];
+(.comments // []) as $cs
+| ([$cs[] | select(.author.login == "mergify" or .author.login == "mergify[bot]") | .body
+    | capture("-\\*- Mergify Payload -\\*-(?<j>[\\s\\S]*?)-\\*- Mergify Payload End -\\*-").j
+    | (try fromjson catch null) | select(type == "object")] | last) as $p
+| ([$cs[] | select((.body | test("^\\s*@mergifyio\\s+(re)?queue\\b"; "i")) or ($qb != "" and (.body | gsub("^\\s+|\\s+$"; "")) == $qb))
+    | .createdAt | epoch | select(. != null)] | max) as $asked
+| ($p.left_at | if type == "string" then epoch else null end) as $left
+| ($p.state == "dequeued" and $asked != null and ($left == null or $left <= $asked)) as $stale
+| {pr: {number, url, state}}
+  + if .state == "MERGED" then {result: "merged"}
+    elif .state == "CLOSED" then {result: "closed", reason: "the PR was closed without being merged"}
+    elif $p.state == "dequeued" and $left != null and ($stale | not) then
+      {result: "dequeued", reason: ("Mergify took the PR out of the queue: " + (($p.dequeue_reason | if type == "object" then .message // .label elif type == "string" then . else null end) // "it gave no reason")),
+       state: $p.state, dequeue_reason: $p.dequeue_reason, queued_at: $p.queued_at, left_at: $p.left_at}
+    elif $p != null and ($stale | not) then
+      {result: "waiting", reason: "the PR is still in the queue", state: $p.state, required_conditions: $p.required_conditions}
+    elif $asked != null then {result: "waiting", reason: "a queue was asked for and Mergify has not reported on it yet"}
+    else {result: "waiting", reason: "the PR is open but not in a queue"} end'
+
+pr_result() { # pr_result <exit code> <json>: prints the result and exits with the code
+  EVENT_REASON=$(jq -r '.reason // ""' <<<"$2")
+  echo "$2"
+  exit "$1"
+}
+
+# The --body the repo config's merge.queue command posts, such as
+# `@mergifyio queue` from `gh pr comment {pr} --body '@mergifyio queue'`, or
+# nothing when it posts none keel can read.
+pr_queue_body() { # pr_queue_body <command>
+  python3 -I -c '
+import shlex, sys
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError:
+    sys.exit(0)
+for i, w in enumerate(words):
+    if w in ("--body", "-b") and i + 1 < len(words):
+        print(words[i + 1].strip())
+        break
+    if w.startswith("--body="):
+        print(w[len("--body="):].strip())
+        break
+' "$1"
+}
+
+# One poll's reading of `gh pr view --json number,url,state,isDraft` with the
+# PR's checks added as .checks, for --until ready, with $admit the repo
+# config's merge.admit or null: ready once the PR is open, not a draft, and
+# every check merge.admit names passed, or with none named every check passed
+# or was skipped, as keel merge counts them. A counted check that failed or was
+# cancelled says so at once, so the agent fixes it rather than waits.
+PR_READY_JQ='
+(.checks // []) as $cs
+| (if $admit == null then $cs else [$cs[] | select(.name as $n | any($admit[]; . == $n))] end) as $counted
+| [$counted[] | select(.bucket == "fail" or .bucket == "cancel")] as $failing
+| [$counted[] | select(.bucket == "pending")] as $pending
+| (if $admit == null then [] else [$admit[] | select(. as $n | any($cs[]; .name == $n) | not)] end) as $missing
+| {pr: {number, url, state, draft: .isDraft}}
+  + if .state == "MERGED" then {result: "merged"}
+    elif .state == "CLOSED" then {result: "closed", reason: "the PR was closed without being merged"}
+    elif ($failing | length) > 0 then {result: "failing", reason: ("a check did not pass: " + ([$failing[].name] | join(", "))), failing: $failing}
+    elif .isDraft then {result: "waiting", reason: "the PR is a draft"}
+    elif $admit == null and ($cs | length) == 0 then {result: "waiting", reason: "no checks reported on the PR yet"}
+    elif ($pending | length) > 0 or ($missing | length) > 0 then
+      {result: "waiting", reason: ("checks not passed yet: " + ([$pending[].name] + $missing | join(", "))), pending: $pending, missing: $missing}
+    else {result: "ready", checks: $counted} end'
+
+pr_wait() { # pr_wait [PR number] [--for <duration>] [--every <duration>] [--until <merged|ready>]
+  local usage="usage: keel pr wait [PR number] [--for <duration>] [--every <duration>] [--until <merged|ready>]"
+  local n="" for=$PR_WAIT_FOR every=$PR_WAIT_EVERY until=merged limit=${KEEL_DONE_TIMEOUT:-600} s tree cmd kind body="" admit=null pr verdict deadline left fields
+  while (($#)); do
+    case "$1" in
+    --for | --every)
+      [[ $# -ge 2 ]] || die "$usage"
+      if [[ "$2" == 0 ]]; then s=0; else s=$(budget_seconds "$2") || die "$1 $2 is not a duration such as 8m, 90s or 0"; fi
+      if [[ "$1" == --for ]]; then for=$s; else every=$s; fi
+      shift 2
+      ;;
+    --until)
+      [[ $# -ge 2 && ("$2" == merged || "$2" == ready) ]] || die "$usage"
+      until=$2
+      shift 2
+      ;;
+    *)
+      [[ -z "$n" && "$1" =~ ^[0-9]+$ ]] || die "$usage"
+      n=$1
+      shift
+      ;;
+    esac
+  done
+  ((for <= limit)) || die "--for ${for}s is longer than the done check's ${limit}s timeout"
+  ((every >= 1)) || die "--every must be at least 1s"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  if [[ "$until" == ready ]]; then
+    fields=number,url,state,isDraft
+    admit=$(config_get merge.admit "$tree" --json) || die "keel cannot read merge.admit: \`keel config\` says why"
+  else
+    fields=number,url,state,comments
+    cmd=$(config_get merge.queue "$tree") || die "keel cannot read the merge queue: \`keel config\` says why"
+    kind=$(config_get merge.queue_kind "$tree") || die "keel cannot read merge.queue_kind: \`keel config\` says why"
+    # Mergify is the one queue keel can read; another needs a reader of its own.
+    if [[ -n "$kind" && "$kind" != mergify ]]; then
+      pr_result 2 "$(jq -nc --arg r "keel cannot read a $kind queue yet: merge.queue_kind names one keel has no reader for" '{result: "ask", reason: $r}')"
+    fi
+    [[ -z "$cmd" ]] || body=$(pr_queue_body "$cmd")
+  fi
+
+  if [[ -n "$n" ]]; then
+    pr=$(gh pr view "$n" --json "$fields" 2>&1) ||
+      pr_result 2 "$(jq -nc --arg r "gh could not read PR #$n: $pr" '{result: "ask", reason: $r}')"
+  else
+    pr=$(gh pr view --json "$fields" 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+    n=$(jq -r .number <<<"$pr")
+  fi
+  deadline=$(($(date +%s) + for))
+  while :; do
+    if [[ "$until" == ready ]]; then
+      pr=$(pr_with_checks "$n" "$pr")
+      verdict=$(jq -c --argjson admit "$admit" "$PR_READY_JQ" <<<"$pr") || die "keel could not read gh's answer for PR #$n"
+    else
+      verdict=$(jq -c --arg qb "$body" "$PR_WAIT_JQ" <<<"$pr") || die "keel could not read gh's answer for PR #$n"
+    fi
+    case "$(jq -r .result <<<"$verdict")" in
+    merged | ready) pr_result 0 "$verdict" ;;
+    closed | dequeued | failing) pr_result 1 "$verdict" ;;
+    esac
+    left=$((deadline - $(date +%s)))
+    ((left > 0)) || break
+    sleep $((left < every ? left : every))
+    # A read that fails mid-wait, such as on a network blip, keeps the last
+    # answer and is tried again at the next poll.
+    if s=$(gh pr view "$n" --json "$fields" 2>/dev/null); then pr=$s; fi
+  done
+  pr_result 3 "$(jq -c --argjson w "$for" '.result = "timeout" | .waited = $w' <<<"$verdict")"
+}
+
+# The PR's view with its checks added as .checks, as gh pr checks reports
+# them, or none when it reports none; gh exits non-zero while a check is
+# pending or failed, so only its output counts.
+pr_with_checks() { # pr_with_checks <PR number> <PR view JSON>
+  local checks
+  checks=$(gh pr checks "$1" --json name,bucket,link 2>/dev/null || true)
+  jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1 || checks='[]'
+  jq -c --argjson c "$checks" '.checks = $c' <<<"$2"
+}
+
+# keel pr threads reads what reviewers left open on a PR, which only GraphQL
+# says, through `gh api graphql` with fixed queries: every thread GitHub holds,
+# a page at a time, so none is dropped unsaid.
+PR_THREADS_QUERY='query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id isResolved isOutdated path line
+        comments(first: 1) { nodes { author { login } body url pullRequestReview { commit { oid } } } } }
+    } } } }'
+PR_REVIEWS_QUERY='query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviews(last: 100, before: $before) {
+      pageInfo { hasPreviousPage startCursor }
+      nodes { author { login } body state submittedAt url commit { oid } }
+    } } } }'
+
+# Every node of one connection of PR n, oldest first, a page at a time:
+# threads forward from the first, reviews back from the last.
+pr_pages() { # pr_pages <threads|reviews> <PR number>
+  local n="$2" query field more cursor_var cursor_field cursor="" page nodes='[]' args
+  if [[ "$1" == threads ]]; then
+    query=$PR_THREADS_QUERY field=reviewThreads more=hasNextPage cursor_var=after cursor_field=endCursor
+  else
+    query=$PR_REVIEWS_QUERY field=reviews more=hasPreviousPage cursor_var=before cursor_field=startCursor
+  fi
+  while :; do
+    args=(api graphql -F 'owner={owner}' -F 'name={repo}' -F "number=$n" -f "query=$query")
+    [[ -z "$cursor" ]] || args+=(-f "$cursor_var=$cursor")
+    page=$(gh "${args[@]}" 2>&1) || die "gh could not read PR #$n's $1: $page"
+    jq -e --arg f "$field" '.data.repository.pullRequest[$f].pageInfo' <<<"$page" >/dev/null 2>&1 ||
+      die "gh's answer for PR #$n's $1 holds no page of them: $page"
+    nodes=$(jq -c --arg f "$field" --arg o "$1" --argjson a "$nodes" '.data.repository.pullRequest[$f].nodes as $p
+      | if $o == "threads" then $a + $p else $p + $a end' <<<"$page")
+    [[ "$(jq -r --arg f "$field" --arg m "$more" '.data.repository.pullRequest[$f].pageInfo[$m]' <<<"$page")" == true ]] || break
+    cursor=$(jq -r --arg f "$field" --arg c "$cursor_field" '.data.repository.pullRequest[$f].pageInfo[$c]' <<<"$page")
+  done
+  echo "$nodes"
+}
+
+pr_threads() { # pr_threads [PR number]
+  local n="${1:-}" threads reviews
+  [[ $# -le 1 && (-z "$n" || "$n" =~ ^[0-9]+$) ]] || die "usage: keel pr threads [PR number]"
+  if [[ -z "$n" ]]; then
+    n=$(gh pr view --json number -q .number 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+  fi
+  threads=$(pr_pages threads "$n")
+  reviews=$(pr_pages reviews "$n")
+  # A review with an empty body, such as the wrapper CodeRabbit posts around a
+  # reply in a thread, says nothing of its own, so a reviewer's latest review
+  # is the latest one with a body.
+  jq -n --argjson n "$n" --argjson t "$threads" --argjson r "$reviews" '{
+    pr: $n,
+    threads: [$t[] | select((.isResolved or .isOutdated) | not) | .comments.nodes[0] as $c
+      | {id, author: $c.author.login, path, line, body: $c.body, url: $c.url, commit: $c.pullRequestReview.commit.oid}],
+    reviews: ([$r[] | select((.body // "") | test("\\S"))
+      | {author: .author.login, state, body, commit: .commit.oid, url, submitted_at: .submittedAt}]
+      | group_by(.author) | map(max_by(.submitted_at)))}'
 }
 
 # Someone else's PR is run in a pool tree of its own, never in the user's
@@ -2518,8 +2929,8 @@ shift
 # --help or -h on a command, or a command that needs a verb called bare, prints
 # that command's lines from the usage, with their continuations, and exits 0;
 # claude, stats, eval and hook answer their own.
-HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge review reflect stack e2e "
-NEEDS_VERB=" run linear stack ship issue merge review reflect "
+HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge queue pr review reflect stack e2e "
+NEEDS_VERB=" run linear stack ship issue merge pr review reflect "
 if [[ "$HELPED" == *" $cmd "* ]] &&
   { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
   event_start "$cmd --help" "$@"
@@ -2557,6 +2968,15 @@ verify-brief)
   verify_brief
   ;;
 merge) merge_pr "$@" ;;
+queue) queue_pr "$@" ;;
+pr)
+  event_start "pr${1:+ $1}" "$@"
+  case "${1:-}" in
+  wait) shift && pr_wait "$@" ;;
+  threads) shift && pr_threads "$@" ;;
+  *) die "usage: keel pr wait [n] [--for <duration>] [--every <duration>] [--until <merged|ready>] | threads [n]" ;;
+  esac
+  ;;
 review)
   event_start "review${1:+ $1}" "$@"
   case "${1:-}" in

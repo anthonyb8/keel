@@ -11,7 +11,7 @@ The verdict is recorded by the SubagentStop hook from the verifier's own last li
 
 Spawn a `keel-verifier` (a new one each time, never one resumed) with:
 
-- the goal, from the run's `contract.md` (in the folder `keel run dir` prints), else the task as the user gave it;
+- the goal, from the run's `contract.md` (in the folder `keel run dir` prints), else the task as the user gave it; for a contract marked `lands: true`, whose goal is the PR merging, the issue's acceptance instead;
 - the playbook's acceptance or the issue's acceptance checks;
 - the approved mockup's link, when the issue has one.
 

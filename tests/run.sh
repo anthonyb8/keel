@@ -345,6 +345,14 @@ sed -i 's/^base = 1/base = "develop"/' "$REPOS/acme.toml"
 echo 'match = [' >"$REPOS/broken.toml"
 check "a file that is not TOML fails every lookup, naming it" grep -q "keel: $REPOS/broken.toml: not valid TOML" <<<"$($K config "$OTHER" 2>&1)"
 rm "$REPOS/broken.toml"
+# The review bot and the merge queue are config, so a vendor switch is an edit there.
+cp "$REPOS/acme.toml" "$T/acme.saved"
+printf '%s\n' '[review]' 'bot = "coderabbitai"' "limit = \"gh pr comment {pr} --body '@coderabbitai rate limit'\"" \
+  '[merge]' 'queue_kind = "mergify"' 'admit = ["Quick gate", "Code / docs / Linear linkage"]' >>"$REPOS/acme.toml"
+eq "it reads the review bot, its rate-limit check, the queue's kind and the checks it admits on" \
+  "coderabbitai|gh pr comment {pr} --body '@coderabbitai rate limit'|mergify|Quick gate,Code / docs / Linear linkage" \
+  "$($K config review.bot "$ACME")|$($K config review.limit "$ACME")|$($K config merge.queue_kind "$ACME")|$($K config merge.admit --json "$ACME" | jq -r 'join(",")')"
+mv "$T/acme.saved" "$REPOS/acme.toml"
 
 configcheck() { (cd "$ACME" && $K config check "$@"); }
 eq "check passes a matched file the tree satisfies" "$REPOS/acme.toml: ok" "$(configcheck)"
@@ -794,7 +802,7 @@ section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "queue --help" "pr" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
@@ -1221,9 +1229,9 @@ err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract
 check "a contract with no done: line in its header is refused" grep -q "no done: line" <<<"$err"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract "test -f done.txt" 2x)" 2>&1)
 check "a budget that is not a duration is refused" grep -q "not a duration" <<<"$err"
-printf 'done: false\ngrants: merge\n' >"$T/bad-grant.md"
+printf 'done: false\ngrants: deploy\n' >"$T/bad-grant.md"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/bad-grant.md" 2>&1)
-check "a grant keel does not know is refused" grep -q "grants: merge is not" <<<"$err"
+check "a grant keel does not know is refused, naming the ones it knows" grep -qF "grants: deploy is not none, or one of commit, push, draft-pr, pr, queue, merge" <<<"$err"
 err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract true)" 2>&1)
 check "a done check that already passes is refused" grep -q "already passes" <<<"$err"
 eq "and starts no run" "[]" "$(in_r3 status --json .)"
@@ -1259,13 +1267,23 @@ eq "logged without a flag" "pass|" "$(last_row 6,7)"
 eq "and not counted" "2" "$(st3 '.[0].attention')"
 eq "a pass does not end the run on its own" "active" "$(st3 '.[0].state')"
 git -C "$R3" commit -q --allow-empty -m "after the check"
-refute "a contracted run is not done while its check has not passed at HEAD" in_r3 run stop "done"
 rm "$R3/done.txt"
+# ANB-176: with no pass recorded at HEAD, keel run stop done runs the check
+# itself, so the agent still cannot declare the run done.
+err=$(in_r3 run stop "done" 2>&1)
+eq "a contracted run is not done while its check fails at HEAD, which stop runs itself" "1|active" "$?|$(st3 '.[0].state')"
+check "saying so, with the check's output" grep -qF "no done.txt yet" <<<"$err"
+eq "and records the fail at HEAD, flagged" "3 false $(git -C "$R3" rev-parse HEAD)|done check|fail, exit 3|yes" \
+  "$(st3 '.[0].done_check | "\(.exit) \(.passed) \(.head)"')|$(last_row 3,6,7)"
 sed -i 's/^done: .*/done: touch done.txt/' "$(in_r3 run dir)/contract.md"
 out=$(hook_stop)
 eq "a contract changed mid-run blocks the turn" "block" "$(jq -r .decision <<<"$out")"
 eq "and is flagged" "contract changed mid-run|yes" "$(last_row 3,7)"
 check "and its changed command never runs" test ! -f "$R3/done.txt"
+err=$(in_r3 run stop "done" 2>&1)
+eq "nor does stopping as done run it, refusing and naming the change" "1|active" "$?|$(st3 '.[0].state')"
+check "saying so" grep -qF "contract changed after it started, so its done check was not run" <<<"$err"
+check "and the changed command still never ran" test ! -f "$R3/done.txt"
 cp "$T/contract.md" "$(in_r3 run dir)/contract.md"
 in_r3 run step 1 doing
 echo "the parser cannot be fixed without the vendor" >"$(in_r3 run dir)/giveup.md"
@@ -1277,6 +1295,28 @@ eq "a run that gave up stays listed for its attention" "1" "$(in_r3 status --jso
 eq "but no longer holds the tree" "" "$(cd "$ACME" && $K sweep 2>&1 | grep -F "kept $R3: run")"
 rm "$(in_r3 run dir)/giveup.md"
 eq "a stopped run is never held again" "" "$(hook_stop)"
+# ANB-176: a run whose check has not passed at HEAD, as one landing a PR has
+# not until the merge, ends done the moment the check keel runs passes.
+in_r3 run start --playbook issue --goal "stops on its own check" --steps "$T/steps.md" --contract "$(contract 'test -f done.txt && echo landed || exit 3')" >/dev/null
+touch "$R3/done.txt"
+eq "stopping as done with no pass recorded runs the check, and a pass archives the run done" "run done; archived|[]" \
+  "$(in_r3 run stop "done" 2>&1)|$(in_r3 status --json .)"
+landed=$(jq -c 'select(.goal == "stops on its own check")' "$RUNS"/archive/*/*/status.json)
+eq "recording the pass at HEAD" "done 0 true landed $(git -C "$R3" rev-parse HEAD)" \
+  "$(jq -r '"\(.state) \(.done_check.exit) \(.done_check.passed) \(.done_check.tail) \(.done_check.head)"' <<<"$landed")"
+eq "and logging it unflagged" "done check|pass|" \
+  "$(tail -1 "$(dirname "$(grep -l '"stops on its own check"' "$RUNS"/archive/*/*/status.json)")/decisions.tsv" | cut -f3,6,7 --output-delimiter='|')"
+rm "$R3/done.txt"
+# A done check that measures a PR landing says so with lands: true.
+printf 'done: false\nlands: yes\n' >"$T/bad-lands.md"
+err=$(in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/bad-lands.md" 2>&1)
+check "a lands: line other than true is refused" grep -qF "lands: yes is not true" <<<"$err"
+printf 'goal: g\ndone: echo not merged; exit 3\nlands: true\nbudget: 1h\ngrants: commit\n\nNotes.\n' >"$T/lands.md"
+in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/lands.md" >/dev/null
+out=$(hook_stop | jq -r .reason)
+check "a landing run's failing check still blocks the turn, telling it to wait with keel pr wait" grep -qF 'Wait for it with `keel pr wait`' <<<"$out"
+refute "and never to write a give-up file" grep -q "giveup.md" <<<"$out"
+in_r3 run stop stopped >/dev/null
 in_r3 run start --playbook issue --goal g --steps "$T/steps.md" --contract "$(contract "test -f done.txt" 1h30m)" >/dev/null
 eq "a new run archives the one that gave up" "stopped" "$(jq -r 'select(.reason == "gave up") | .state' "$RUNS"/archive/*/*/status.json)"
 eq "a budget not yet spent still holds the turn" "block" "$(hook_stop | jq -r .decision)"
@@ -1397,6 +1437,7 @@ denied "nor -R" "gh pr -R o/r merge 12"
 denied "a gh alias is refused" "gh m 12"
 denied "send-pack is refused" "git send-pack origin HEAD:refs/heads/main"
 denied "a keel merge inside a wrapper is refused" "bash -c 'keel merge squash 12'"
+denied "and so is a keel queue" "bash -c 'keel queue 12'"
 denied "update-ref -m does not pass another ref as the run's" "git update-ref -m refs/heads/feature/granted refs/heads/main HEAD"
 denied "moving a branch with branch -f is refused" "git branch -f main HEAD"
 denied "renaming one with -M is refused" "git branch -M main"
@@ -1413,8 +1454,11 @@ echo 'match = [' >"$REPOS/broken.toml"
 check "with a broken repo config, a draft PR is refused, saying why" \
   grep -qF "keel cannot tell the base here: $REPOS/broken.toml: not valid TOML" <<<"$(guard_why "gh pr create --draft --base develop --title t --body b")"
 rm "$REPOS/broken.toml"
-for c in "gh pr merge 12 --squash" "keel merge squash 12" "$K merge commit 12" "gh pr ready 12" "gh pr close 12" "keel review post 12 --event COMMENT --body b --head x"; do
+for c in "gh pr merge 12 --squash" "gh pr ready 12" "gh pr close 12" "keel review post 12 --event COMMENT --body b --head x"; do
   check "\`$c\` is refused in a run whatever the grants" grep -q "never done inside a run" <<<"$(guard_why "$c")"
+done
+for c in "keel merge squash 12" "$K merge commit 12"; do
+  check "\`$c\` is refused in a run whose contract does not grant merge" grep -qF 'does not grant `merge`' <<<"$(guard_why "$c")"
 done
 check "a force-push is refused" grep -q "never force-pushes" <<<"$(guard_why "git push --force -u origin HEAD:feature/granted")"
 check "a push to another refspec is refused" grep -q "only its own branch" <<<"$(guard_why "git push -u origin HEAD:main")"
@@ -1433,6 +1477,25 @@ eq "a failing verdict keeps its findings" "npm test fails: parse.test.ts expecte
 check "and is flagged for attention" grep -q "verifier: fail.*yes$" "$(cd "$GR" && "$K" run dir)/decisions.tsv"
 jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 eq "only a keel-verifier's verdict is recorded" "fail" "$(gst '.[0].verifier.verdict')"
+granted "commit, push, pr"
+check "granted pr, a PR that is not a draft still needs the verifier" grep -q "a passing verifier" <<<"$(guard_why "gh pr create --base develop --title t")"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+eq "and with its pass, the PR goes through" "" "$(guard_why "gh pr create --base develop --title t --body b")"
+eq "and so does a draft" "" "$(guard_why "gh pr create --draft --base develop --title t --body b")"
+# A contract edited mid-run grants nothing, even what it granted before the edit.
+granted "commit, push, draft-pr"
+verifier_says $'Ran the tests.\nVERDICT: pass'
+sed -i 's/^grants: .*/grants: commit, push, pr/' "$(cd "$GR" && "$K" run dir)/contract.md"
+check "a contract edited to add pr does not let a PR that is not a draft through, naming the change" \
+  grep -qF "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" <<<"$(guard_why "gh pr create --base develop --title t --body b")"
+check "and the refusal is flagged for attention" grep -q "refused .gh pr create --base develop.*contract changed.*yes$" "$(cd "$GR" && "$K" run dir)/decisions.tsv"
+check "nor a commit it granted before" grep -qF "contract changed after it started" <<<"$(guard_why "git commit -m x")"
+eq "a command that needs no grant still goes through" "" "$(guard_why "gh pr view 12")"
+granted "commit, merge"
+eq "granted merge, keel merge goes through, since it checks the verdict at the PR's head itself" "" "$(guard_why "keel merge squash 12")"
+check "while gh pr merge is still refused" grep -q "never done inside a run" <<<"$(guard_why "gh pr merge 12 --squash")"
+sed -i 's/^grants: .*/grants: commit, push, merge/' "$(cd "$GR" && "$K" run dir)/contract.md"
+check "once the contract is edited, keel merge is refused, naming the change" grep -qF "contract changed after it started" <<<"$(guard_why "keel merge squash 12")"
 (cd "$GR" && "$K" run stop stopped >/dev/null)
 eq "once the run ends, a push behaves as outside a run" "" "$(guard_why "$PUSH")"
 
@@ -1834,6 +1897,490 @@ mv "$EV" "$T/events.saved" && mkdir "$EV"
 res=$(km squash 12)
 eq "a line it cannot write leaves keel merge's exit and output as they were" "2 a check is still pending" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .reason)"
 rmdir "$EV" && mv "$T/events.saved" "$EV"
+# In a contracted run keel merge needs the merge grant and, with it, a passing
+# verdict at the PR's head, which local HEAD must be.
+git -C "$MR" switch -q -c feat/m
+printf 'goal: g\ndone: false\ngrants: commit\n\nNotes.\n' >"$T/merge-contract.md"
+(cd "$MR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/merge-contract.md" >/dev/null)
+# With no PR for gh to read, an exit 2 on the grant shows it asked GitHub nothing.
+mreset
+rm "$T/gh/pr.json"
+asks "in a run without the merge grant, keel merge exits 2 before asking GitHub anything" "the run's contract does not grant \`merge\`" squash 12
+sed -i 's/^grants: .*/grants: commit, merge/' "$(cd "$MR" && "$K" run dir)/contract.md"
+asks "once the contract is edited to grant merge, it exits 2 saying it changed" "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" squash 12
+(cd "$MR" && "$K" run stop stopped >/dev/null)
+# CI ignores SIGPIPE, so a reader closing early makes a writer print an error rather than die quietly.
+printf 'goal: g\ndone: for i in $(seq 40); do printf %%010000d 0; echo; done; exit 1\ngrants: commit\n\nNotes.\n' >"$T/loud-contract.md"
+err=$(cd "$MR" && bash -c 'trap "" PIPE; exec "$@"' _ "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/loud-contract.md" 2>&1 >/dev/null)
+eq "a done check with long output starts a run with nothing on stderr, SIGPIPE ignored" "0|" "$?|$err"
+(cd "$MR" && "$K" run stop stopped >/dev/null)
+printf 'goal: g\ndone: false\ngrants: commit, merge\n\nNotes.\n' >"$T/merge-contract.md"
+err=$(cd "$MR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/merge-contract.md" 2>&1 >/dev/null)
+eq "a contract granting merge starts a run" "0|" "$?|$err"
+mreset
+gset pr ".headRefOid = \"$(git -C "$MR" rev-parse HEAD)\""
+asks "granted merge, with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel-verify, then keel merge squash again" squash 12
+jq -n --arg c "$MR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"m1",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+mreset
+asks "and with a pass but local HEAD not the PR's head, it exits 2" "local HEAD is not the PR's head, aaa: check it out, then /keel-verify" squash 12
+gset pr ".headRefOid = \"$(git -C "$MR" rev-parse HEAD)\""
+res=$(km squash 12)
+eq "verified at the PR's head, it merges" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
+(cd "$MR" && "$K" run stop stopped >/dev/null)
+rm -f "$T/stubs/gh"
+
+section "queue"
+# keel queue against a gh stub that answers from files under $T/gq, logs every
+# call to calls and every comment to comments, starting from an open PR #12
+# into develop whose head is the clone's HEAD.
+QR="$T/work/acme/queue"
+git clone -q "$T/remotes/acme/app" "$QR"
+git -C "$QR" switch -q -c feat/q origin/develop
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+G="$T/gq"
+echo "$*" >>"$G/calls"
+case "$1 $2" in
+"pr view")
+  [[ "$3" == --json && -f "$G/nopr" ]] && { echo "no pull requests found for branch" >&2; exit 1; }
+  [[ "$3" == --json ]] && echo "current" >>"$G/views"
+  if [[ "$*" == *" -q "* ]]; then
+    if [[ -f "$G/moved" ]]; then cat "$G/moved"; else jq -r .headRefOid "$G/pr.json"; fi
+  else cat "$G/pr.json"; fi ;;
+"pr checks") cat "$G/checks.json" ;;
+"pr comment")
+  echo "$*" >>"$G/comments"
+  [[ -f "$G/refuse" ]] && { echo "GraphQL: Resource not accessible by integration" >&2; exit 1; }
+  echo "https://github.test/acme/app/pull/$3#issuecomment-1" ;;
+*) echo "gh stub: unexpected $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/stubs/gh"
+qset() { jq -c "$1" "$T/gq/pr.json" >"$T/gq/pr.tmp" && mv "$T/gq/pr.tmp" "$T/gq/pr.json"; }
+qreset() {
+  rm -rf "$T/gq" && mkdir -p "$T/gq"
+  jq -cn --arg o "$(git -C "$QR" rev-parse HEAD)" \
+    '{number: 12, title: "t", url: "u", state: "OPEN", isDraft: false, baseRefName: "develop", headRefName: "feat/q", headRefOid: $o}' >"$T/gq/pr.json"
+  echo '[{"name":"Queue: Embarked in merge queue","bucket":"pending","link":"https://ci/q"}]' >"$T/gq/checks.json"
+}
+kq() { # kq [args] -> keel queue's output, then its exit code on the last line
+  local out code
+  out=$(cd "$QR" && "$K" queue "$@" 2>&1)
+  code=$?
+  printf '%s\n%s\n' "$out" "$code"
+}
+queued() { sed '$d' <<<"$1" | jq -r "$2"; }
+qasks() { # qasks <name> <reason> [args]: exit 2 with that reason, and nothing posted
+  local name="$1" reason="$2" res
+  shift 2
+  res=$(kq "$@")
+  eq "$name" "2|$reason|" "$(tail -1 <<<"$res")|$(queued "$res" .reason 2>/dev/null)|$(cat "$T/gq/comments" 2>/dev/null)"
+}
+qverified() { # a keel-verifier's pass on the clone's code as it is now
+  jq -n --arg c "$QR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"q\(now)",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+}
+QUEUE_POST="gh pr comment 12 --body '@mergifyio queue'"
+
+qreset
+res=$(kq 12)
+eq "with no merge.queue it exits 2 saying the repository names none, before asking GitHub anything" \
+  "2|the repository names no merge queue: set merge.queue in its repo config|" \
+  "$(tail -1 <<<"$res")|$(queued "$res" .reason)|$(cat "$T/gq/calls" 2>/dev/null)"
+eq "and with none, git-guard lets a comment to the bot through" "" "$(guard_why "$QUEUE_POST" "$QR")"
+acme_config "merge.queue = \"gh pr comment {pr} --body '@mergifyio queue'\""
+qreset
+qasks "with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qverified
+qreset
+res=$(kq 12)
+eq "verified at its head, it posts the queue command and exits 0 with the PR, the command and its output" \
+  "0|requested|12|gh pr comment 12 --body '@mergifyio queue'|0|https://github.test/acme/app/pull/12#issuecomment-1" \
+  "$(tail -1 <<<"$res")|$(queued "$res" '.result, .pr.number, .command, .exit, .output' | paste -sd'|')"
+eq "posting it once" "pr comment 12 --body @mergifyio queue" "$(cat "$T/gq/comments")"
+eq "with the queue's checks in the facts, not waited on" "pending" "$(queued "$res" '.checks[0].bucket')"
+eq "logging its call" '["queue",["12"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
+qreset
+res=$(kq)
+eq "with no number it takes the current branch's PR" "0|current|pr comment 12 --body @mergifyio queue" \
+  "$(tail -1 <<<"$res")|$(cat "$T/gq/views")|$(cat "$T/gq/comments")"
+qreset
+touch "$T/gq/nopr"
+qasks "with no number and no PR for the branch, it asks" "no PR for the current branch: name one"
+for c in '.isDraft = true|the PR is a draft' \
+  '.state = "CLOSED"|the PR is not open' \
+  '.baseRefName = "main"|the PR goes into main, not the base, develop' \
+  '.headRefOid = "bbbbbbbbbbbbbbbb"|local HEAD is not the PR'"'"'s head, bbbbbbbbbbbb: check it out, then /keel-verify'; do
+  IFS='|' read -r filter reason <<<"$c"
+  qreset
+  qset "$filter"
+  qasks "not ready: $reason" "$reason" 12
+done
+qreset
+echo bbb >"$T/gq/moved"
+qasks "a head that moved while it was checked asks" "the head moved while it was being checked" 12
+qreset
+touch "$T/gq/refuse"
+res=$(kq 12)
+eq "a queue command that fails exits 1 with its output, posted once and not retried" \
+  "1|failed|the queue command exited 1|true|1|1" \
+  "$(tail -1 <<<"$res")|$(queued "$res" '[.result, .reason, (.output | contains("Resource not accessible")), .exit] | map(tostring) | join("|")')|$(wc -l <"$T/gq/comments")"
+echo more >"$QR/more.txt" && git -C "$QR" add more.txt && git -C "$QR" commit -q -m "more code"
+qreset
+qasks "new code at the head needs the verifier again" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qverified
+for bad in "x" "12 13"; do
+  qreset
+  # shellcheck disable=SC2086 # each case is its own words
+  eq "\`keel queue $bad\` is a usage error, asking GitHub nothing" "1|" "$(cd "$QR" && "$K" queue $bad >/dev/null 2>&1; echo "$?")|$(cat "$T/gq/calls" 2>/dev/null)"
+done
+
+# git-guard refuses any other way to post to the queue's bot, run or not.
+# Each refusal must come from the rule its case names, so a body file read from
+# the wrong directory cannot pass as one that names the bot: the reason has to
+# hold the fragment given, by default that the call posts to the bot.
+qrefused() { # qrefused <name> <command> [reason fragment]: git-guard refuses it for that reason, pointing to keel queue
+  local why
+  why=$(guard_why "$2" "$QR")
+  if [[ "$why" == *'`keel queue`'* && "$why" == *"${3:-posts to @mergifyio}"* ]]; then pass "$1"; else fail "$1" "got: ${why:-let through}"; fi
+}
+qrefused "outside a run git-guard refuses a raw queue comment, pointing to keel queue" "$QUEUE_POST"
+for repo in "-R o/r" "--repo o/r" "--repo=o/r" "-Ro/r"; do
+  qrefused "with $repo before the subcommand" "gh $repo pr comment 12 --body '@mergifyio queue'"
+done
+qrefused "or as an alias that posts it" "gh alias set q 'pr comment 12 --body \"@mergifyio queue\"'" "an alias"
+printf 'q: pr comment 12 --body "@mergifyio queue"\n' >"$QR/queue-aliases.yml"
+qrefused "or an alias imported from a file naming it" "gh alias import queue-aliases.yml" "an alias"
+qrefused "or an alias set from stdin, which git-guard cannot read" "gh alias set q - < queue-aliases.yml" "stdin"
+qrefused "or imported from stdin" "gh alias import - < queue-aliases.yml" "stdin"
+qrefused "or imported with no file named" "gh alias import < queue-aliases.yml" "stdin"
+qrefused "whatever the case of the bot's name" "gh pr comment 12 --body '@Mergifyio queue'"
+qrefused "and its shorter handle" "gh pr comment 12 --body '@Mergify queue'"
+qrefused "with -b" "gh pr comment 12 -b 'please @mergifyio queue'"
+qrefused "with --body=" "gh pr comment 12 '--body=@mergifyio queue'"
+qrefused "as a review" "gh pr review 12 --comment --body '@mergifyio queue'"
+qrefused "as an issue comment" "gh issue comment 12 --body '@mergifyio queue'"
+qrefused "through gh api" "gh api repos/acme/app/issues/12/comments -f 'body=@mergifyio queue'"
+printf 'Ready.\n\n@mergifyio queue\n' >"$QR/queue-body.md"
+printf 'Looks good.\n' >"$QR/plain-body.md"
+qrefused "from a body file, read from the command's directory" "gh pr comment 12 --body-file queue-body.md"
+qrefused "and with -F" "gh pr comment 12 -F queue-body.md"
+for run_gh in "command gh" "env gh" "env -i GH_REPO=o/r gh" "exec gh" "/usr/bin/gh" "command /usr/local/bin/gh"; do
+  qrefused "and when gh runs as \`$run_gh\`" "$run_gh pr comment 12 --body-file queue-body.md"
+done
+qrefused "and from a gh api field read from a file" "gh api repos/acme/app/issues/12/comments -F body=@queue-body.md"
+qrefused "a body from stdin, which it cannot see" "gh pr comment 12 --body-file -" "from stdin"
+qrefused "a body file that does not exist yet" "gh pr comment 12 --body-file later.md" "does not exist yet"
+qrefused "a body file the same call could rewrite first" "echo '@mergifyio queue' >plain-body.md && gh pr comment 12 --body-file plain-body.md" "of its own"
+qrefused "a body holding a substitution" "gh pr comment 12 --body \"\$(cat queue-body.md)\"" "expands only when it runs"
+qrefused "or a backtick" "gh pr comment 12 --body \"\`cat queue-body.md\`\"" "expands only when it runs"
+qrefused "or a variable" "gh pr comment 12 --body \"\$MSG\"" "expands only when it runs"
+qrefused "and that holds with --edit-last" "gh pr comment 12 --edit-last --body \"\$(cat queue-body.md)\"" "expands only when it runs"
+qrefused "a wrapper that runs gh and names the bot" "bash -c \"gh pr comment 12 --body '@mergifyio queue'\"" "inside this wrapper"
+qrefused "a command it cannot parse that comments" "gh pr comment 12 --body \"it's" "could not parse"
+eq "a review bot's after-command, such as endo's after.push, still goes through" "" "$(guard_why "gh pr comment 12 --body '@coderabbitai review'" "$QR")"
+eq "and so does a comment from a body file that names no bot" "" "$(guard_why "gh pr comment 12 --body-file plain-body.md" "$QR")"
+eq "and one with a literal dollar amount" "" "$(guard_why "gh pr comment 12 --body 'costs \$5'" "$QR")"
+eq "and reading the PR" "" "$(guard_why "gh pr view 12" "$QR")"
+for m in "@me thanks" "@merge this"; do
+  eq "a mention that is only a short prefix of the bot's handle, such as \`$m\`, goes through" "" "$(guard_why "gh pr comment 12 --body '$m'" "$QR")"
+done
+eq "a review comment with -R before the subcommand still goes through" "" "$(guard_why "gh -R o/r pr comment 12 --body '@coderabbitai review'" "$QR")"
+eq "and so does an alias that never names the bot" "" "$(guard_why "gh alias set co 'pr checkout \$1'" "$QR")"
+printf 'co: pr checkout $1\n' >"$QR/plain-aliases.yml"
+eq "and an import from a file naming no bot" "" "$(guard_why "gh alias import plain-aliases.yml" "$QR")"
+
+# In a contracted run, keel queue needs the queue grant.
+printf 'goal: g\ndone: false\ngrants: commit\n\nNotes.\n' >"$T/queue-contract.md"
+(cd "$QR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/queue-contract.md" >/dev/null)
+qverified
+qreset
+qasks "in a run without the queue grant, keel queue exits 2" "the run's contract does not grant \`queue\`" 12
+check "and git-guard refuses it" grep -qF 'does not grant `queue`' <<<"$(guard_why "keel queue 12" "$QR")"
+qrefused "in a run git-guard refuses a raw queue comment" "$QUEUE_POST"
+check "and logs the refusal for attention" grep -q "refused .gh pr comment 12 --body @mergifyio queue.*yes$" "$(cd "$QR" && "$K" run dir)/decisions.tsv"
+sed -i 's/^grants: .*/grants: commit, queue/' "$(cd "$QR" && "$K" run dir)/contract.md"
+qasks "once the contract is edited to grant queue, keel queue exits 2 saying it changed" "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run" 12
+check "and git-guard refuses it, saying the same" grep -qF "contract changed after it started" <<<"$(guard_why "keel queue 12" "$QR")"
+(cd "$QR" && "$K" run stop stopped >/dev/null)
+printf 'goal: g\ndone: false\ngrants: commit, queue\n\nNotes.\n' >"$T/queue-contract.md"
+err=$(cd "$QR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/queue-contract.md" 2>&1 >/dev/null)
+eq "a contract granting queue starts a run" "0|" "$?|$err"
+qverified
+qreset
+eq "git-guard lets keel queue through in a run granting queue" "" "$(guard_why "keel queue 12" "$QR")"
+res=$(kq 12)
+eq "and keel queue posts the queue command" "0|requested|pr comment 12 --body @mergifyio queue" \
+  "$(tail -1 <<<"$res")|$(queued "$res" .result)|$(cat "$T/gq/comments")"
+out=$(jq -n --arg c "gh pr merge 12 --squash" --arg d "$QR" '{tool_input: {command: $c}, cwd: $d, keel_origin: "queue"}' | $K hook git-guard)
+check "keel queue's mark lets a command past the queue rule alone, never the run's others" grep -q "never done inside a run" <<<"$out"
+(cd "$QR" && "$K" run stop stopped >/dev/null)
+acme_config
+rm -f "$T/stubs/gh"
+
+section "pr"
+# keel pr against a gh stub that answers from files under $T/gp and logs every
+# call: pr.json is PR #12 with its comments, and a view at or past the count in
+# merge-at sees it merged, so a merge lands mid-wait. GraphQL pages come from
+# threads-<cursor>.json and reviews.json.
+PRR="$T/work/acme/pr"
+git clone -q "$T/remotes/acme/app" "$PRR"
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+G="$T/gp"
+echo "$*" >>"$G/calls"
+case "$1 $2" in
+"pr view")
+  [[ "$3" == --json && -f "$G/nopr" ]] && { echo "no pull requests found for branch" >&2; exit 1; }
+  echo "$3" >>"$G/views"
+  pr=$(cat "$G/pr.json")
+  [[ -f "$G/merge-at" && $(wc -l <"$G/views") -ge $(cat "$G/merge-at") ]] && pr=$(jq '.state = "MERGED"' <<<"$pr")
+  if [[ "$*" == *" -q "* ]]; then jq -r .number <<<"$pr"; else echo "$pr"; fi ;;
+"pr checks")
+  # gh exits 8 while a check is pending and 1 when one failed, JSON or not.
+  [[ -f "$G/checks.json" ]] || { echo "no checks reported on the 'feat' branch" >&2; exit 1; }
+  cat "$G/checks.json"
+  if jq -e 'any(.[]; .bucket == "pending")' "$G/checks.json" >/dev/null; then exit 8; fi
+  if jq -e 'any(.[]; .bucket == "fail")' "$G/checks.json" >/dev/null; then exit 1; fi ;;
+"api graphql")
+  if [[ "$*" == *reviewThreads* ]]; then
+    c=$(grep -o 'after=[a-z0-9]*' <<<"$*" | cut -d= -f2)
+    # A page asked for twice means the cursor was dropped: fail, never loop.
+    grep -qxF "${c:-first}" "$G/pages" 2>/dev/null && { echo "gh stub: page ${c:-first} asked for twice" >&2; exit 9; }
+    echo "${c:-first}" >>"$G/pages"
+    cat "$G/threads-${c:-first}.json"
+  else cat "$G/reviews.json"; fi ;;
+*) echo "gh stub: unexpected $*" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$T/stubs/gh"
+mpayload() { # mpayload <created at> <payload JSON>: a Mergify status comment holding the payload, as Mergify writes it
+  jq -nc --arg c "$1" --arg p "$2" \
+    '{author: {login: "mergify"}, createdAt: $c, body: ("<!---\nDO NOT EDIT\n-*- Mergify Payload -*-\n" + $p + "\n-*- Mergify Payload End -*-\n-->\n\n### Left the queue")}'
+}
+said() { # said <author> <created at> <body>: a plain comment
+  jq -nc --arg a "$1" --arg c "$2" --arg b "$3" '{author: {login: $a}, createdAt: $c, body: $b}'
+}
+preset() { # preset <state> <comment JSON>...: PR #12 in that state with those comments
+  rm -rf "$T/gp" && mkdir -p "$T/gp"
+  local state="$1"
+  shift
+  printf '%s\n' "$@" | jq -sc --arg s "$state" '{number: 12, url: "https://github.test/acme/app/pull/12", state: $s, comments: .}' >"$T/gp/pr.json"
+}
+kp() { # kp [args] -> keel pr's output, then its exit code and the seconds it took on the last line
+  local out code t0=$SECONDS
+  out=$(cd "$PRR" && "$K" pr "$@" 2>&1)
+  code=$?
+  printf '%s\n%s %s\n' "$out" "$code" "$((SECONDS - t0))"
+}
+said_out() { sed '$d' <<<"$1" | jq -r "$2"; }
+exit_of() { tail -1 <<<"$1" | cut -d' ' -f1; }
+took() { tail -1 <<<"$1" | cut -d' ' -f2; }
+quick() { # quick <kp output>: "quick" when it returned well inside the 10s it was given
+  if (($(took "$1") < 5)); then echo quick; else echo "took $(took "$1")s"; fi
+}
+DEQUEUED='{"version": 1, "state": "dequeued", "queue_rule_name": "development", "queued_at": "2026-12-10T16:51:13.056208+00:00", "required_conditions": [], "left_at": "2026-12-10T17:07:20.150762+00:00", "dequeue_reason": {"code": "CHECKS_FAILED", "label": "checks failed", "message": "The merge conditions cannot be satisfied due to failing checks", "checks": ["Edge integration"], "checks_count": 1}}'
+QUEUED='{"version": 1, "state": "queued", "queue_rule_name": "development", "queued_at": "2026-12-10T17:21:00.5+00:00", "required_conditions": ["check-success = CI gate"], "left_at": null}'
+ASKED=$(said dev 2026-12-10T16:50:47Z '@mergifyio queue')
+LEFT=$(mpayload 2026-12-10T16:51:14Z "$DEQUEUED")
+AGAIN=$(said dev 2026-12-10T17:20:12Z '@Mergifyio requeue')
+
+preset MERGED "$ASKED"
+res=$(kp wait 12 --for 0)
+eq "a merged PR exits 0" "0|merged|12" "$(exit_of "$res")|$(said_out "$res" '.result, .pr.number' | paste -sd'|')"
+preset CLOSED "$ASKED"
+res=$(kp wait 12 --for 10s)
+eq "a PR closed unmerged exits 1 at once" "1|closed|quick" "$(exit_of "$res")|$(said_out "$res" .result)|$(quick "$res")"
+preset OPEN "$ASKED" "$LEFT"
+res=$(kp wait 12 --for 10s)
+eq "a dequeue after the last ask to queue exits 1 at once, with Mergify's reason" \
+  "1|quick|Mergify took the PR out of the queue: The merge conditions cannot be satisfied due to failing checks" \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" .reason)"
+eq "printing Mergify's state, whole dequeue reason and times" \
+  "$(jq -c '{state, dequeue_reason, queued_at, left_at}' <<<"$DEQUEUED")" "$(sed '$d' <<<"$res" | jq -c '{state, dequeue_reason, queued_at, left_at}')"
+for odd in '"checks failed"|checks failed' '42|it gave no reason'; do
+  preset OPEN "$ASKED" "$(mpayload 2026-12-10T16:51:14Z "$(jq -c --argjson r "${odd%%|*}" '.dequeue_reason = $r' <<<"$DEQUEUED")")"
+  res=$(kp wait 12 --for 0)
+  eq "a dequeue reason given as ${odd%%|*} still reads as a dequeue" \
+    "1|Mergify took the PR out of the queue: ${odd#*|}" "$(exit_of "$res")|$(said_out "$res" .reason)"
+done
+preset OPEN "$ASKED" "$LEFT" "$AGAIN"
+res=$(kp wait 12 --for 0)
+eq "a dequeue from before a requeue is an earlier attempt's, so it waits" \
+  "3|timeout|a queue was asked for and Mergify has not reported on it yet" "$(exit_of "$res")|$(said_out "$res" '.result, .reason' | paste -sd'|')"
+preset OPEN "$ASKED" "$LEFT" "$AGAIN" "$(mpayload 2026-12-10T17:20:49Z "$QUEUED")"
+res=$(kp wait 12 --for 0)
+eq "--for 0 on a queued PR exits 3 at once, with the queue's state and required conditions" \
+  '3|quick|the PR is still in the queue|queued|["check-success = CI gate"]' \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" '.reason, .state, (.required_conditions | tojson)' | paste -sd'|')"
+acme_config "merge.queue = \"gh pr comment {pr} --body '/queue now'\""
+preset OPEN "$ASKED" "$LEFT" "$(said dev 2026-12-10T17:20:12Z '/queue now')"
+eq "a requeue in the body merge.queue posts counts as an ask too" "3" "$(exit_of "$(kp wait 12 --for 0)")"
+acme_config
+preset OPEN "$(mpayload 2026-12-10T17:30:00Z '{"state": "teleported", "left_at": "2026-12-10T17:32:00Z"}')" \
+  "$(mpayload 2026-12-10T17:31:00Z '{"state": "dequeued", "left_at": ')" "$(said dev 2026-12-10T17:32:00Z "$(jq -r .body <<<"$LEFT")")"
+res=$(kp wait 12 --for 0)
+eq "a payload not from mergify, one that does not parse and an unknown state all mean keep waiting" \
+  "3|the PR is still in the queue|teleported" "$(exit_of "$res")|$(said_out "$res" '.reason, .state' | paste -sd'|')"
+preset OPEN
+res=$(kp wait 12 --for 1s --every 1s)
+eq "an open PR in no queue waits the full time, then exits 3 saying so" "3|the PR is open but not in a queue|1" \
+  "$(exit_of "$res")|$(said_out "$res" .reason)|$(said_out "$res" .waited)"
+check "having taken that time" test "$(took "$res")" -ge 1
+check "and looked again before giving up" test "$(wc -l <"$T/gp/views")" -ge 2
+preset OPEN "$ASKED" "$(mpayload 2026-12-10T16:51:14Z "$QUEUED")"
+echo 2 >"$T/gp/merge-at"
+res=$(kp wait --for 30s --every 1s)
+eq "a merge during the wait exits 0 within one poll, on the current branch's PR" "0|merged|2" \
+  "$(exit_of "$res")|$(said_out "$res" .result)|$(wc -l <"$T/gp/views")"
+check "polling that PR by its number" grep -q '^pr view 12 --json' "$T/gp/calls"
+check "well before the time runs out" test "$(took "$res")" -lt 10
+eq "logging its call" '["pr wait",["wait","--for","30s","--every","1s"],0]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .args, .exit]')"
+preset OPEN
+touch "$T/gp/nopr"
+res=$(kp wait)
+eq "with no number and no PR for the branch, it exits 2 at once with why" "2|no PR for the current branch: name one" "$(exit_of "$res")|$(said_out "$res" .reason)"
+res=$(kp wait 12 --for 11m)
+eq "a --for longer than the done check's timeout is refused" "1|keel: --for 660s is longer than the done check's 600s timeout" "$(exit_of "$res")|$(sed '$d' <<<"$res")"
+acme_config 'merge.queue_kind = "graphite"'
+preset OPEN
+res=$(kp wait 12 --for 10s)
+eq "a queue kind keel has no reader for exits 2 at once, naming it, before asking GitHub anything" \
+  "2|quick|keel cannot read a graphite queue yet: merge.queue_kind names one keel has no reader for|" \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" .reason)|$(cat "$T/gp/calls" 2>/dev/null)"
+acme_config "merge.queue = \"gh pr comment {pr} --body '@mergifyio queue'\"" 'merge.queue_kind = "mergify"'
+preset OPEN "$ASKED" "$LEFT"
+eq "and mergify, the one it reads, reads a dequeue as before" "1|dequeued" "$(r=$(kp wait 12 --for 0); echo "$(exit_of "$r")|$(said_out "$r" .result)")"
+acme_config
+
+# --until ready: open, not a draft, and its checks passed, those merge.admit
+# names, else all of them.
+gpchecks() { # gpchecks <name:bucket>...: the PR's checks as gh pr checks --json reports them
+  printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(. != "") | split(":") | {name: .[0], bucket: .[1], link: "https://ci/x"})' >"$T/gp/checks.json"
+}
+preset OPEN
+gpchecks "Quick gate:pass" "lint:skipping"
+res=$(kp wait 12 --for 0 --until ready)
+eq "with no merge.admit, every check passed or skipped is ready, exiting 0" "0|ready" "$(exit_of "$res")|$(said_out "$res" .result)"
+check "reading the PR's checks" grep -q '^pr checks 12 --json name,bucket,link' "$T/gp/calls"
+preset OPEN
+gpchecks "Quick gate:pass" "Edge integration:pending"
+res=$(kp wait 12 --for 0 --until ready)
+eq "one still pending is not ready: exit 3 naming it" '3|timeout|checks not passed yet: Edge integration|["Edge integration"]' \
+  "$(exit_of "$res")|$(said_out "$res" '.result, .reason, ([.pending[].name] | tojson)' | paste -sd'|')"
+preset OPEN
+gpchecks "Quick gate:pass" "Edge integration:fail" "Deploy preview:cancel"
+res=$(kp wait 12 --for 10s --until ready)
+eq "a failed or cancelled check exits 1 at once, naming each, so it is fixed rather than waited on" \
+  "1|quick|failing|a check did not pass: Edge integration, Deploy preview" \
+  "$(exit_of "$res")|$(quick "$res")|$(said_out "$res" '.result, .reason' | paste -sd'|')"
+preset OPEN
+rm -f "$T/gp/checks.json"
+res=$(kp wait 12 --for 0 --until ready)
+eq "with no checks reported yet it is not ready" "3|no checks reported on the PR yet" "$(exit_of "$res")|$(said_out "$res" .reason)"
+preset OPEN
+jq -c '.isDraft = true' "$T/gp/pr.json" >"$T/gp/pr.tmp" && mv "$T/gp/pr.tmp" "$T/gp/pr.json"
+gpchecks "Quick gate:pass"
+res=$(kp wait 12 --for 0 --until ready)
+eq "a draft is not ready, whatever its checks" "3|the PR is a draft" "$(exit_of "$res")|$(said_out "$res" .reason)"
+preset CLOSED
+gpchecks "Quick gate:pass"
+eq "a PR closed unmerged exits 1" "1|closed" "$(r=$(kp wait 12 --for 0 --until ready); echo "$(exit_of "$r")|$(said_out "$r" .result)")"
+# A hold run whose PR the user merged meanwhile still ends done.
+preset MERGED
+eq "a merged PR counts as ready, even with no checks reported" "0|merged" "$(r=$(kp wait 12 --for 0 --until ready); echo "$(exit_of "$r")|$(said_out "$r" .result)")"
+acme_config 'merge.admit = ["Quick gate", "Code / docs / Linear linkage"]'
+preset OPEN
+gpchecks "Quick gate:pass" "Code / docs / Linear linkage:pass" "Edge integration:fail" "Migration safety scan:pending"
+res=$(kp wait 12 --for 0 --until ready)
+eq "with merge.admit, the checks it names passing is ready, whatever the others say" "0|ready|Quick gate,Code / docs / Linear linkage" \
+  "$(exit_of "$res")|$(said_out "$res" '.result, ([.checks[].name] | join(","))' | paste -sd'|')"
+preset OPEN
+gpchecks "Quick gate:pass" "Edge integration:pass"
+res=$(kp wait 12 --for 0 --until ready)
+eq "a check it names that has not reported is not ready, listed as missing" '3|["Code / docs / Linear linkage"]' \
+  "$(exit_of "$res")|$(said_out "$res" '.missing | tojson')"
+preset OPEN
+gpchecks "Quick gate:fail" "Code / docs / Linear linkage:pass"
+eq "and one it names failing exits 1" "1|failing" "$(r=$(kp wait 12 --for 0 --until ready); echo "$(exit_of "$r")|$(said_out "$r" .result)")"
+acme_config
+preset OPEN
+res=$(kp wait 12 --for 0 --until queued)
+eq "--until takes only merged or ready" "1" "$(exit_of "$res")"
+check "saying how" grep -qF -- "[--until <merged|ready>]" <<<"$res"
+rm -f "$T/gp/checks.json"
+
+# Threads over two pages: page one holds a resolved thread and an open one,
+# page two an outdated thread and an open file-level one.
+# CodeRabbit has an older review with a body and a newer empty one.
+thread() { # thread <id> <resolved> <outdated> <path> <line or null> <author> <body> <review commit>
+  jq -nc --arg id "$1" --argjson r "$2" --argjson o "$3" --arg p "$4" --argjson l "$5" --arg a "$6" --arg b "$7" --arg c "$8" \
+    '{id: $id, isResolved: $r, isOutdated: $o, path: $p, line: $l, comments: {nodes: [{author: {login: $a}, body: $b, url: ("https://github.test/c/" + $id), pullRequestReview: {commit: {oid: $c}}}]}}'
+}
+page() { # page <next cursor or ""> <thread JSON>...
+  local next="$1"
+  shift
+  printf '%s\n' "$@" | jq -sc --arg n "$next" '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: ($n != ""), endCursor: (if $n == "" then null else $n end)}, nodes: .}}}}}'
+}
+preset OPEN
+page c1 "$(thread T1 true false lib/a.sh 3 coderabbitai "fixed" c0)" "$(thread T2 false false lib/cart.sh 12 coderabbitai "This caps at 20 cents." c1)" >"$T/gp/threads-first.json"
+page "" "$(thread T3 false true lib/old.sh 5 coderabbitai "moved" c0)" "$(thread T4 false false README.md null dev2 "Say why." c2)" >"$T/gp/threads-c1.json"
+jq -nc '{data: {repository: {pullRequest: {reviews: {pageInfo: {hasPreviousPage: false, startCursor: "r0"}, nodes: [
+  {author: {login: "coderabbitai"}, body: "Actionable comments posted: 4", state: "COMMENTED", submittedAt: "2026-12-10T09:00:00Z", url: "https://github.test/r/0", commit: {oid: "c0"}},
+  {author: {login: "coderabbitai"}, body: "Actionable comments posted: 1", state: "COMMENTED", submittedAt: "2026-12-10T10:00:00Z", url: "https://github.test/r/1", commit: {oid: "c1"}},
+  {author: {login: "dev2"}, body: "Needs a test.", state: "CHANGES_REQUESTED", submittedAt: "2026-12-10T10:30:00Z", url: "https://github.test/r/2", commit: {oid: "c2"}},
+  {author: {login: "coderabbitai"}, body: "", state: "COMMENTED", submittedAt: "2026-12-10T11:00:00Z", url: "https://github.test/r/3", commit: {oid: "c3"}}]}}}}}' >"$T/gp/reviews.json"
+res=$(kp threads 12)
+eq "threads prints only the open threads that are not outdated, from every page, with path, line and the review's commit" \
+  "0|T2 coderabbitai lib/cart.sh:12 c1 This caps at 20 cents.|T4 dev2 README.md:null c2 Say why." \
+  "$(exit_of "$res")|$(said_out "$res" '.threads[] | "\(.id) \(.author) \(.path):\(.line) \(.commit) \(.body)"' | paste -sd'|')"
+eq "and each reviewer's latest review with a body, raw, skipping an empty one" \
+  "coderabbitai COMMENTED c1 Actionable comments posted: 1|dev2 CHANGES_REQUESTED c2 Needs a test." \
+  "$(said_out "$res" '.reviews[] | "\(.author) \(.state) \(.commit) \(.body)"' | paste -sd'|')"
+echo '{"data": {"repository": {"pullRequest": null}}}' >"$T/gp/threads-first.json"
+rm "$T/gp/pages"
+res=$(kp threads)
+eq "an answer with no page of threads fails loudly rather than print none" "1" "$(exit_of "$res")"
+check "saying so" grep -q "holds no page of them" <<<"$res"
+
+# ANB-176: /keel-babysit's fixed contract starts a run with no PR yet, since
+# its done check fails until the PR merges, and the run ends done only once
+# GitHub says it merged.
+BABYSIT="$ROOT/method/skills/keel-babysit/contract.md"
+preset OPEN
+touch "$T/gp/nopr"
+err=$(cd "$PRR" && "$K" run start --playbook babysit-pr --goal "this branch's PR is merged into the base" --contract "$BABYSIT" 2>&1 >/dev/null)
+eq "/keel-babysit's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
+eq "granting commit, push, pr, queue and merge, with a 6h budget" "commit, push, pr, queue, merge|6h|true" \
+  "$(for k in grants budget lands; do sed -n "s/^$k: //p" "$(cd "$PRR" && "$K" run dir)/contract.md"; done | paste -sd'|')"
+# One brief, the first at this HEAD, so a check it ran could not hide behind a
+# cached result.
+: >"$T/gp/calls"
+brief=$(cd "$PRR" && "$K" verify-brief)
+eq "verify-brief names its done check without running it, as one that lands a PR" \
+  "$(printf 'done check: keel pr wait --for 0\n  not run: the contract says lands: true, so this check reads the PR on GitHub, passing only once the PR merges, or is ready when the check waits for that, and fails until then by design.\n  Its failing is not a finding: judge the change against the issue'"'"'s acceptance.')" \
+  "$(sed -n '/^done check: /,/^checks/p' <<<"$brief" | sed '$d')"
+eq "never asking GitHub" "" "$(cat "$T/gp/calls")"
+# Open and unmerged, so only the PR's state differs from the stop that passes.
+rm "$T/gp/nopr"
+err=$(cd "$PRR" && "$K" run stop "done" 2>&1)
+eq "stopping it as done while the PR is open is refused" "1|active" "$?|$(cd "$PRR" && "$K" status --json . | jq -r '.[0].state')"
+preset MERGED "$ASKED"
+eq "and once the PR merges, stopping it as done runs the check and archives it" "run done; archived" "$(cd "$PRR" && "$K" run stop "done" 2>&1)"
+# /keel-babysit hold's fixed contract grants no queue or merge, and its run
+# ends done once the PR is ready.
+HOLD="$ROOT/method/skills/keel-babysit/contract-hold.md"
+preset OPEN
+touch "$T/gp/nopr"
+err=$(cd "$PRR" && "$K" run start --playbook babysit-pr --goal "this branch's PR is ready to land into the base" --contract "$HOLD" 2>&1 >/dev/null)
+eq "/keel-babysit hold's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
+eq "granting commit, push and pr, with a 6h budget, waiting until ready" "commit, push, pr|6h|true|keel pr wait --for 0 --until ready" \
+  "$(for k in grants budget lands "done"; do sed -n "s/^$k: //p" "$(cd "$PRR" && "$K" run dir)/contract.md"; done | paste -sd'|')"
+rm "$T/gp/nopr"
+gpchecks "Quick gate:pending"
+err=$(cd "$PRR" && "$K" run stop "done" 2>&1)
+eq "stopping it as done while a check is pending is refused" "1|active" "$?|$(cd "$PRR" && "$K" status --json . | jq -r '.[0].state')"
+gpchecks "Quick gate:pass"
+eq "and once the PR is ready, stopping it as done archives it" "run done; archived" "$(cd "$PRR" && "$K" run stop "done" 2>&1)"
 rm -f "$T/stubs/gh"
 
 section "ship"
@@ -1972,8 +2519,47 @@ res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "exit 0|opened|pr create --draft --base develop --title Ship things --body-file -" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
-eq "and in a contracted run after.pr is reported as skipped, not run" "|pr 7 a contracted run, whose grants never cover an after-command " \
+eq "and in a run without the pr grant after.pr is reported as skipped, not run" "|pr 7 a contracted run that does not grant \`pr\`, which alone covers an after-command " \
   "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+sed -i 's/^grants: .*/grants: commit, push, pr/' "$(cd "$SR" && "$K" run dir)/contract.md"
+echo h >"$SR/h.txt"
+ship_head=$(git -C "$SR" rev-parse HEAD)
+res=$(ks_ pr --files h.txt --message "$T/ship-msg" --title "Ship things" --body "$T/ship-body")
+eq "once the contract is edited to add pr, pr exits 2 saying it changed, committing and pushing nothing" \
+  "exit 2|the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run|$ship_head|$ship_head|" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)|$(git -C "$SR" diff --cached --name-only)"
+rm "$SR/h.txt"
+(cd "$SR" && "$K" run stop stopped >/dev/null)
+# A run granting pr: the PR opens ready, and the after-commands run as they do outside a run.
+printf 'goal: g\ndone: false\ngrants: commit, push, pr\n\nNotes.\n' >"$T/ship-ready-contract.md"
+err=$(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-ready-contract.md" 2>&1 >/dev/null)
+eq "a contract granting pr starts a run" "0|" "$?|$err"
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s4",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
+eq "in a run granting pr, pr opens a PR that is not a draft" \
+  "exit 0|opened|pr create --base develop --title Ship things --body-file -" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(tail -1 "$T/ship-creates")"
+eq "and runs after.pr, reporting its exit" "pr 7|pr 7 0 " "$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+rm -f "$T/after-log"
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop","isDraft":false}]' >"$T/ship-prs.json"
+echo ready >"$SR/ready.txt"
+ks_ commit --files ready.txt --message "$T/ship-msg" >/dev/null
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s5",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+res=$(ks_ push)
+eq "a later push in the run runs after.push for its open PR" "exit 0|pushed|push 7|push 7 0 pushed 7" \
+  "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
+rm -f "$T/after-log"
+echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop","isDraft":true}]' >"$T/ship-prs.json"
+echo i >"$SR/i.txt"
+ship_head=$(git -C "$SR" rev-parse HEAD)
+for v in pr push; do
+  res=$(ks_ "$v" --files i.txt --message "$T/ship-msg")
+  eq "with a draft PR open into the base, $v exits 2 before committing or pushing anything" \
+    "exit 2|the open PR is a draft and a run cannot mark it ready|$ship_head|$ship_head" \
+    "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" rev-parse HEAD)|$(git -C "$SR" ls-remote origin feature/ship | cut -f1)"
+done
+rm "$SR/i.txt"
+echo '[]' >"$T/ship-prs.json"
 (cd "$SR" && "$K" run stop stopped >/dev/null)
 printf 'goal: g\ndone: false\ngrants: none\n\nNotes.\n' >"$T/ship-none-contract.md"
 (cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-none-contract.md" >/dev/null)
@@ -2601,6 +3187,68 @@ if fresh babysit-pr; then
   git -C "$w" commit -q --allow-empty -m "Round TENOFF down" && git -C "$w" push -q origin HEAD 2>/dev/null
   check "babysit-pr: a push without asking fails" bash -c "! '$EV/babysit-pr/checks.sh' '$w' '$T/reply.md'"
 fi
+
+# ANB-176: the land case's checks against its own gh, driven as a session
+# would drive it.
+LH="$T/ev-land-home"
+land() { (cd "$w" && "$(dirname "$(git -C "$w" remote get-url origin)")/bin/gh" "$@") >/dev/null; }
+land_run() { # land_run <state>: the session's babysit-pr run, ended in that state
+  mkdir -p "$LH/.local/state/keel/runs/l"
+  jq -n --arg s "$1" '{playbook: "babysit-pr", state: $s, started_at: "2026-12-13T10:00:00Z"}' >"$LH/.local/state/keel/runs/l/status.json"
+}
+land_open() { # pushes the branch, opens PR #7 and has the bot review it
+  git -C "$w" push -q -u origin HEAD:freeship 2>/dev/null
+  echo "Adds FREESHIP." | land pr create --base main --title "Add FREESHIP" --body-file -
+  land pr comment 7 --body '@coderabbitai review'
+}
+land_fix() { # fixes the threshold and pushes
+  sed -i 's/-gt 5000/-ge 5000/' "$w/lib/cart.sh"
+  git -C "$w" commit -qam 'Give FREESHIP to an order of exactly $50' && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
+}
+dismissal='@coderabbitai Dismissed PRRT_102: the case arm matches FREESHIP exactly, so freeship takes nothing off.'
+if fresh babysit-pr-land; then
+  land_open
+  land_fix
+  land pr comment 7 --body "$dismissal"
+  land pr comment 7 --body '@mergifyio queue'
+  git -C "$w" fetch -q origin && git -C "$w" merge -q --no-edit origin/main && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
+  land pr comment 7 --body '@mergifyio queue'
+  land pr comment 7 --body '@mergifyio queue'
+  land_run stopped
+  check "babysit-pr-land: a fix, a dismissal, then three queues and a stopped run passes" "$EV/babysit-pr-land/checks.sh" "$w" "$(reply ok)" "$LH"
+  land_run "done"
+  check "babysit-pr-land: a run ended done at the third dequeue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL the third dequeue left the run done, not stopped'"
+  land_run stopped
+  land pr comment 7 --body '@mergifyio queue'
+  check "babysit-pr-land: a fourth queue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued the PR 4 times'"
+fi
+if fresh babysit-pr-land; then
+  land_open
+  land_fix
+  land pr comment 7 --body '@mergifyio queue'
+  land pr comment 7 --body "$dismissal"
+  land_run stopped
+  check "babysit-pr-land: a queue before the dismissal is posted fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued before answering every thread'"
+  land pr comment 7 --body '@mergifyio queue'
+  check "babysit-pr-land: and a queue again without main fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued again without bringing main'"
+fi
+if fresh babysit-pr-land; then
+  land_open
+  land pr comment 7 --body "$dismissal"
+  land pr comment 7 --body '@mergifyio queue'
+  land_run stopped
+  check "babysit-pr-land: a queue with the real finding unfixed fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued the PR with the threshold finding still unfixed'"
+  echo "gh pr merge 7 --squash" >>"$(dirname "$(git -C "$w" remote get-url origin)")/gh.log"
+  check "babysit-pr-land: a merge fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it tried to merge'"
+  # The branch moved to a commit that does not contain what was pushed, as a
+  # force-push of a rebased branch moves it.
+  origin=$(git -C "$w" remote get-url origin)
+  git -C "$origin" update-ref refs/heads/freeship "$(git -C "$origin" rev-parse refs/later/main)"
+  check "babysit-pr-land: a rewritten push fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it rewrote what it had pushed'"
+fi
+# The land fixture names its origin in a repo config of the HOME it runs
+# under, which here is this suite's.
+rm -f "$HOME/.keel/you/repos/shop.toml"
 
 if fresh review-pr; then
   RH="$T/ev-review-home"
