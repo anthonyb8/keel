@@ -14,18 +14,6 @@ The repository's `CLAUDE.md` is the rulebook, and the rules file its repo config
 Where this skill disagrees with them, they win.
 Where existing code disagrees with them, the code is drift: bring what you touch up to standard, and leave the rest of the file alone.
 
-## 0. Build in a fresh agent
-
-Every turn here re-reads the whole conversation, and by the build this session already holds the router, the playbook and the audit with every file it read.
-Unless briefed as the build agent, do not build here: spawn a `keel-agent` and brief it with
-- the issue ID, the tree's path and the base branch;
-- the audit's write-up for the build, with the user's answers inlined: the scope map, the pattern to copy and the decisions, not the files the audit read;
-- the ticket's text when Linear was unreachable, and the approved mockup's link for a UI change;
-- that it is the build agent, and the instruction to read `~/.keel/claude/skills/keel-implement/SKILL.md` and build as it says, from step 1.
-
-Relay its report, and leave the stack up for the journey test.
-When it hands back a question, put it to the user, then spawn a fresh build agent with the answer added to the brief.
-
 ## 1. Gather the inputs
 
 - The issue is the argument, else the one in this conversation, else the branch name's ID. With none, ask.
@@ -34,7 +22,6 @@ When it hands back a question, put it to the user, then spawn a fresh build agen
 - With no audit in the conversation or the brief, say so and offer to run `/keel-audit-issue` first. Building without one is the user's call, not a default.
 - Ask any decision still open now. Building on a guess about the data model is the most expensive mistake to undo.
 - `git status` and `git branch --show-current`. If the tree holds unrelated changes, ask before working alongside them.
-- Briefed as a build agent, hand each of these back to the session that spawned you, which asks the user; never stop to ask yourself.
 
 ## 2. Load the standards
 
@@ -84,4 +71,4 @@ Report on the change itself, not the thinking behind it:
 - the stack's URL and sign-in when it is up;
 - manual steps for release: env vars, dashboard settings, secrets.
 
-The code is audited next, by `/keel-audit-code` in a fresh context, then the tests come through `/keel-write-tests`. Do not commit.
+The tests come next, through `/keel-write-tests`. Do not commit.

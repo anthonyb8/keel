@@ -14,6 +14,7 @@ Spawn a `keel-verifier` (a new one each time, never one resumed) with:
 - the goal, from the run's `contract.md` (in the folder `keel run dir` prints), else the task as the user gave it; for a contract marked `lands: true`, whose goal is the PR merging, the issue's acceptance instead;
 - the playbook's acceptance or the issue's acceptance checks;
 - the approved mockup's link, when the issue has one.
+- after a failed round, that round's findings, each with its proof, so the new verifier checks those fixes rather than the whole change again.
 
 The verifier gathers the rest itself with `keel verify-brief`: the base, commits, diff stat, done check and the repo config's checks, so their output reaches it untouched by this session.
 Give it no account of why the change is right.

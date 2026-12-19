@@ -2846,11 +2846,11 @@ refute "a bad --since is refused" ks --since yesterday
 # Skills invoked directly, in a session of their own whose times are set so
 # each number can be worked out by hand: you type /keel-pickup, the agent loads it
 # and starts an issue run; in step 5 the agent loads /keel-mockup, which that step
-# runs; in step 11 it calls a skill keel does not install; in step 12 you type
+# runs; in step 8 it calls a skill keel does not install; in step 9 you type
 # /keel-ship and then /login; after the run it calls /keel-spec, and you reply.
 inv="$HOME/.keel/claude/projects/-work-inv"
 mkdir -p "$inv" "$SD/keel/runs/archive/-work-inv/2026-11-12T12:00:20Z"
-echo "{\"playbook\":\"issue\",\"tree\":\"/work/inv\",\"state\":\"done\",\"started_at\":\"2026-11-12T12:00:20Z\",\"steps\":[$(printf '{"title":"t","state":"done"},%.0s' $(seq 11)){\"title\":\"t\",\"state\":\"done\"}]}" \
+echo "{\"playbook\":\"issue\",\"tree\":\"/work/inv\",\"state\":\"done\",\"started_at\":\"2026-11-12T12:00:20Z\",\"steps\":[$(printf '{"title":"t","state":"done"},%.0s' $(seq 8)){\"title\":\"t\",\"state\":\"done\"}]}" \
   >"$SD/keel/runs/archive/-work-inv/2026-11-12T12:00:20Z/status.json"
 python3 -I - "$inv/s3.jsonl" <<'EOF'
 import json, sys
@@ -2873,16 +2873,16 @@ lines.append({"type": "user", "timestamp": at(31), "cwd": "/work/inv", "message"
 lines.append({"type": "assistant", "timestamp": at(35), "cwd": "/work/inv", "message": {"id": "m3b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m3b", "name": "Bash", "input": {"command": "keel run step 5 skip bogus --next"}}]}})
 lines.append({"type": "user", "timestamp": at(36), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3b", "is_error": True, "content": "Exit code 1\nkeel: a skipped step needs one of these codes"}]}})
 call(40, "m4", "Skill", {"skill": "keel-mockup"})
-# Step 11 is entered by skipping step 10 with --next, its note quoting a ";",
-# and step 12 by finishing step 11 with --next, in a command whose second,
+# Step 8 is entered by skipping step 7 with --next, its note quoting a ";",
+# and step 9 by finishing step 8 with --next, in a command whose second,
 # refused --next enters nothing.
-call(50, "m5", "Bash", {"command": "keel run step 10 skip blocked 'no browser; none here' --next"})
+call(50, "m5", "Bash", {"command": "keel run step 7 skip blocked 'no browser; none here' --next"})
 call(60, "m6", "Skill", {"skill": "simplify"})
-lines.append({"type": "assistant", "timestamp": at(90), "cwd": "/work/inv", "message": {"id": "m7", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7", "name": "Bash", "input": {"command": "keel run step 11 done --next && keel run step 12 done --next"}}]}})
-lines.append({"type": "user", "timestamp": at(91), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7", "is_error": True, "content": "Exit code 1\nkeel: step 12 is the last, so there is no step for --next to start"}]}})
+lines.append({"type": "assistant", "timestamp": at(90), "cwd": "/work/inv", "message": {"id": "m7", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7", "name": "Bash", "input": {"command": "keel run step 8 done --next && keel run step 9 done --next"}}]}})
+lines.append({"type": "user", "timestamp": at(91), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7", "is_error": True, "content": "Exit code 1\nkeel: step 9 is the last, so there is no step for --next to start"}]}})
 # A --next on the last step, which keel refuses, enters no step.
-lines.append({"type": "assistant", "timestamp": at(100), "cwd": "/work/inv", "message": {"id": "m7b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7b", "name": "Bash", "input": {"command": "keel run step 12 done --next"}}]}})
-lines.append({"type": "user", "timestamp": at(101), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7b", "is_error": True, "content": "Exit code 1\nkeel: step 12 is the last, so there is no step for --next to start"}]}})
+lines.append({"type": "assistant", "timestamp": at(100), "cwd": "/work/inv", "message": {"id": "m7b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7b", "name": "Bash", "input": {"command": "keel run step 9 done --next"}}]}})
+lines.append({"type": "user", "timestamp": at(101), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7b", "is_error": True, "content": "Exit code 1\nkeel: step 9 is the last, so there is no step for --next to start"}]}})
 typed(120, "keel-ship")
 lines.append({"type": "assistant", "timestamp": at(125), "cwd": "/work/inv", "message": {"id": "m8", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "text", "text": "shipping"}]}})
 typed(130, "login")
@@ -2905,16 +2905,16 @@ eq "and the run it starts says /keel-pickup started it" '{"keel-pickup":1}' "$(j
 eq "a skill the agent loads in the step that runs it adds its time to that skill, not a second run" \
   '[20,["step"],{"agent":0,"typed":0},1]' "$(skill keel-mockup '[.agent_s, .how, .invoked, .runs]')"
 eq "a skill keel does not install gets no row, and its time stays with the step it ran in" \
-  '[40,[]]' "$(jq -c --argjson s "$(skill "issue step 11" '.agent_s')" '[$s, [.skills[].name | select(. == "simplify" or . == "login")]]' <<<"$out")"
+  '[40,[]]' "$(jq -c --argjson s "$(skill "issue step 8" '.agent_s')" '[$s, [.skills[].name | select(. == "simplify" or . == "login")]]' <<<"$out")"
 eq "a step that only mentions /keel-ship counts as its own step, keeping the time /login took" '[49,1]' \
-  "$(skill "issue step 12" '[.agent_s, .runs]')"
+  "$(skill "issue step 9" '[.agent_s, .runs]')"
 eq "and a /keel-ship you type is a run of keel-ship, holding the work until your next message" '[10,{"agent":0,"typed":1},1]' \
   "$(skill keel-ship '[.agent_s, .invoked, .runs]')"
 eq "a skill the agent calls outside a run is an agent run, with your reply as its wait" '[1,["agent"],{"agent":1,"typed":0},1,9]' \
   "$(skill keel-spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
 eq "each playbook step holds its own time and tokens, with what its own skill and a repository's own skills spent in it, but not another skill keel installs" \
-  '[[5,1,20,30],[6,0,0,0],[11,1,40,20],[12,1,49,30]]' \
-  "$(jq -c '[.playbooks[] | select(.name == "issue") | .steps[] | select(.n == 5 or .n == 6 or .n == 11 or .n == 12) | [.n, .entered, .agent_s, .tokens.session]]' <<<"$out")"
+  '[[5,1,20,30],[6,0,0,0],[8,1,40,20],[9,1,49,30]]' \
+  "$(jq -c '[.playbooks[] | select(.name == "issue") | .steps[] | select(.n == 5 or .n == 6 or .n == 8 or .n == 9) | [.n, .entered, .agent_s, .tokens.session]]' <<<"$out")"
 rm -rf "$inv" "$SD/keel/runs/archive/-work-inv"
 
 section "dash"
