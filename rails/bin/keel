@@ -1727,6 +1727,8 @@ hook_stop() {
         '{systemMessage: $r}'
       return 0
     fi
+    # Shown with every block, so the run can pace itself before the budget ends it.
+    tail+=$'\n\n'"$((elapsed / 60)) minutes of the run's $budget budget have passed."
   fi
   # A run that lands a PR waits for the merge in a call of its own, and ends on
   # a critical stop with `keel run stop stopped`, not a give-up file.

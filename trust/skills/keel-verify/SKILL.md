@@ -5,7 +5,7 @@ description: Verify the current HEAD with a fresh keel-verifier that runs the ch
 
 # Verify the change
 
-The verdict is recorded by the SubagentStop hook from the verifier's own last line, never by this session, so the session that did the work cannot record its own pass.
+The verdict is recorded by keel's SubagentStop and handback hooks from the `VERDICT:` line in the verifier's own report, never by this session, so the session that did the work cannot record its own pass.
 
 ## 1. Brief a fresh verifier
 

@@ -1,6 +1,6 @@
 ---
 name: keel-audit-code
-description: Audit code for what it does not need - cut what need not exist, what the repository, standard library, platform or an installed dependency already does, and dead or single-use abstractions, while never cutting validation, error handling, security, accessibility or tests. Use when asked to audit, debloat, slim or prune code, or as the code audit step of /keel-pickup, run by an agent that did not write the code.
+description: Audit code for what it does not need - cut what need not exist, what the repository, standard library, platform or an installed dependency already does, and dead or single-use abstractions, while never cutting validation, error handling, security, accessibility or tests. Use when asked to audit, debloat, slim or prune code, or for a second look at a change large enough to pay for one, run by an agent that did not write the code.
 argument-hint: "[diff | path | repo]"
 ---
 
@@ -19,7 +19,7 @@ Give it no summary of why the code was written. Relay its report.
 
 ## 1. Scope
 
-- **Diff** (the default, and what `/keel-pickup` asks for): every production file added or changed against the base (`keel base`, else the default branch), and the code those changes call or are called by, even where it is untouched.
+- **Diff** (the default): every production file added or changed against the base (`keel base`, else the default branch), and the code those changes call or are called by, even where it is untouched.
 - **Path or area**: one owner boundary, read whole.
 - **Repo**: the whole repository, mapped first: entry points, how data moves through it, and the load it is built for. Report only; change nothing.
 
