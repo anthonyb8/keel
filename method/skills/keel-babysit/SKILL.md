@@ -66,7 +66,7 @@ Otherwise loop until the bot's latest review with a body, on HEAD, leaves no ope
    - Invalid: dismiss it, logging `keel run decide "dismissed <thread id>: <reason>" --why "<what the code shows>" --evidence <thread url>`.
    - A security finding you dispute, or a fix that would change the issue's scope, is a critical stop.
 4. Nitpicks and findings only in a review's body never hold the PR: fix the cheap ones, and dismiss the rest the same way, with the review's URL as the evidence.
-5. With fixes made: commit them with `keel ship commit` as in step 2, and `/keel-verify` until it passes.
+5. With fixes made: commit them with `keel ship commit` as in step 2, and `/keel-verify` until it passes, briefed with the commit the last pass judged and the threads or check these commits fix, as `/keel-verify` says for the rounds after a pass.
    With `review.limit` set, run it with `{pr}` filled in and read the bot's reply with `gh pr view <n> --comments`; with no review left, hold the push until the reset time it names, waiting as in 1.
    Then `keel ship push`, whose `after.push` asks for a new review.
 6. Post one `gh pr comment <n>` addressed to the bot, as `@<review.bot>`, listing this round's dismissals, each with its reason and its thread's link, and each thread left open that a pushed commit fixed, citing the commit; inline replies on threads are not open to a run.
