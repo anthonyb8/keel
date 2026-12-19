@@ -15,6 +15,7 @@ Spawn a `keel-verifier` (a new one each time, never one resumed) with:
 - the playbook's acceptance or the issue's acceptance checks;
 - the approved mockup's link, when the issue has one.
 - after a failed round, that round's findings, each with its proof, so the new verifier checks those fixes rather than the whole change again.
+- after a passing round, when the commits since only answer review threads or fix a failing check, the commit that round passed at and each thread or check they fix, with its link, as the last round's findings, so the new verifier checks those fixes and the commits since rather than the whole change again.
 
 The verifier gathers the rest itself with `keel verify-brief`: the base, commits, diff stat, done check and the repo config's checks, so their output reaches it untouched by this session.
 Give it no account of why the change is right.
