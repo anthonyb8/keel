@@ -16,25 +16,22 @@ When the conversation already holds a step's output for this issue, start after 
 
 ### Building
 
-6. Build it with `/keel-implement` in a fresh `keel-agent`, briefed as the skill's step 0 says.
-
-### Checking
-
-7. Audit the code with `/keel-audit-code` in a fresh `keel-agent` that did not write it.
-8. Write its tests with `/keel-write-tests`.
-9. Audit the tests with `/keel-audit-tests` in a fresh `keel-agent` that did not write them.
-10. Write its journey test with `/keel-e2e`.
+6. Build it with `/keel-implement`.
+7. Write its tests with `/keel-write-tests`, and its journey test with `/keel-e2e` when it changes what a user sees.
 
 ### Shipping
 
-11. Move it to In Progress once, after the first real run: `keel linear update <ID> --state "In Progress" --only-from Backlog,Todo`.
-12. Stop before shipping, with everything uncommitted; shipping is `/keel-ship`, on the user's ask **(stop)**.
+8. Move it to In Progress once, after the first real run: `keel linear update <ID> --state "In Progress" --only-from Backlog,Todo`.
+9. Stop before shipping, with everything uncommitted; shipping is `/keel-ship`, on the user's ask **(stop)**.
 
-Inside a project build, run by the `project` playbook, step 3 is already done in the project's tree, step 4 is already done when the issue's comments hold its answered audit decisions, and step 12 runs `/keel-ship commit` instead of stopping, or `/keel-ship pr` for the project's last issue, with a PR titled for the project whose body names every issue the branch built.
+Step 6 starts only once the user has answered step 4's decisions, and approved step 5's mockup when there is one; the session that audited the issue then builds it itself, so those answers stay in its context.
+`/keel-audit-code` and `/keel-audit-tests` are there for a change large enough that a second look pays; they are not steps, and `/keel-verify` checks the finished work before any push.
+
+Inside a project build, run by the `project` playbook, step 3 is already done in the project's tree, step 4 is already done when the issue's comments hold its answered audit decisions, and step 9 runs `/keel-ship commit` instead of stopping, or `/keel-ship pr` for the project's last issue, with a PR titled for the project whose body names every issue the branch built.
 
 Under a contract that grants them, go on instead of stopping before `/keel-ship`: `/keel-verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel-verify` says.
 
 ## Reply
 
-What was built against which mockup, what the code audit cut, the tests added and what the test audit kept, rewrote or deleted, the journey tests with their screenshots, what was not verified, and the app's URL and sign-in when the stack is up.
+What was built against which mockup, the tests added, the journey tests with their screenshots, what was not verified, and the app's URL and sign-in when the stack is up.
 Past In Progress the issue's status follows the PR: never move it forward on a verifier's pass or a finished task alone, and never backwards unasked.

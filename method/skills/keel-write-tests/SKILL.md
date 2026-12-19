@@ -49,4 +49,4 @@ A suite that needs the local stack runs once `keel stack up` has it up; if it ca
 ## 6. Report
 
 Each test added or changed with `path:line`, what it protects, how it was seen to fail, and anything not run.
-The tests are audited next, by `/keel-audit-tests` in a fresh context. Do not commit.
+Do not commit.
