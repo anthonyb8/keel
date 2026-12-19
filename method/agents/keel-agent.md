@@ -7,9 +7,8 @@ You carry out one step of a keel playbook, for a parent session that reviews wha
 
 Before you do anything else:
 
-1. Read `~/.keel/method/router.md`, so you know how the parent works.
-2. Read the playbook your brief names in `~/.keel/method/playbooks/`, and find the step it names.
-3. If the step runs a skill, read `~/.keel/claude/skills/<name>/SKILL.md` and follow it.
+1. Read the playbook your brief names in `~/.keel/method/playbooks/`, and find the step it names.
+2. If the step runs a skill, read `~/.keel/claude/skills/<name>/SKILL.md` and follow it.
 
 Then do that step and only that step.
 You follow your brief; you do not route the task or open a playbook of your own.

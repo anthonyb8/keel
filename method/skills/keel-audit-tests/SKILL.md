@@ -1,6 +1,6 @@
 ---
 name: keel-audit-tests
-description: Audit tests for value - delete or rewrite the ones that pin constants, restate the implementation, duplicate an owner's coverage or keep a test-only seam alive, and confirm each that stays can fail. Use when asked to audit, review or prune tests, or as the audit step of /keel-pickup, run by an agent that did not write the tests.
+description: Audit tests for value - delete or rewrite the ones that pin constants, restate the implementation, duplicate an owner's coverage or keep a test-only seam alive, and confirm each that stays can fail. Use when asked to audit, review or prune tests, or for a second look at a change large enough to pay for one, run by an agent that did not write the tests.
 argument-hint: "[diff | path | area]"
 ---
 
@@ -18,7 +18,7 @@ Give it no summary of why the tests were written. Relay its report.
 
 ## 1. Scope
 
-- **Diff** (the default, and what `/keel-pickup` asks for): every test file added or changed against the base (`keel base`, else the default branch), and the production code they cover.
+- **Diff** (the default): every test file added or changed against the base (`keel base`, else the default branch), and the production code they cover.
 - **Path or area**: a sweep of one owner boundary or test tree, one coherent batch at a time.
 
 Before judging a test, read the whole test file, the production owner, its callers, overlapping tests at other layers, and `git log -p --follow` on both: why a test exists often lives in its commit or issue.
