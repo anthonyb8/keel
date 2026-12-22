@@ -30,9 +30,11 @@
 #                               team                      the team key
 #                               get <ID>                  the issue, its relations and comments, as JSON
 #                               search <text>             the team's open issues whose title has the text
-#                               create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]...
-#                               update <ID> [--state <name>] [--body <file>]
+#                               create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]... [<fields>]
+#                               update <ID> [--state <name>] [--body <file>] [<fields>]
 #                               update <ID> --state <name> --only-from <state,...>
+#                               <fields> are --assignee <me|name|email|none>, --parent <ID> and
+#                               --priority <urgent|high|medium|low|none>
 #                               comment <ID> --body <file>
 #                               relate <A> blocks <B>
 #                               project create|get|order|update <name or code, such as P-ANB-12> [--summary <s>] [--body <file>]
@@ -746,8 +748,63 @@ project_id() {
   project_find "$1" id | jq -r .id
 }
 
-need_file() {
+# The fields create and update both set, as their usage lines name them.
+ISSUE_FIELDS="[--assignee <me|name|email|none>] [--priority <urgent|high|medium|low|none>] [--parent <ID>]"
+
+# Prints the ID of the active person $1 names, as JSON: me is the key's owner
+# and none is null, which unassigns. An exact name, display name or email wins
+# over part of a name.
+assignee_id() {
+  local people
+  case "${1,,}" in
+  me) gql 'query { viewer { id } }' | jq .viewer.id ;;
+  none) echo null ;;
+  *)
+    people=$(gql 'query($who: String!) { users(first: 250, filter: {active: {eq: true}, or: [
+        {name: {containsIgnoreCase: $who}}, {displayName: {containsIgnoreCase: $who}}, {email: {eqIgnoreCase: $who}}]}) {
+        nodes { id name displayName email } } }' --arg who "$1" |
+      jq --arg who "$1" '.users.nodes
+        | (map(select(any(.name, .displayName, .email; ascii_downcase == ($who | ascii_downcase))))) as $exact
+        | if $exact == [] then . else $exact end') || exit 1
+    case "$(jq length <<<"$people")" in
+    0) die "no active person in this workspace matches $1" ;;
+    1) jq '.[0].id' <<<"$people" ;;
+    *) die "$1 matches more than one person: $(jq -r 'map("\(.name) <\(.email)>") | join(", ")' <<<"$people")" ;;
+    esac
+    ;;
+  esac
+}
+
+# Adds the assignee, priority and parent given, each empty when not, to the
+# caller's args, so one not given is never sent.
+issue_field_args() { # issue_field_args <assignee> <priority> <parent>
+  local value
+  if [[ -n "$2" ]]; then
+    case "${2,,}" in
+    none) value=0 ;;
+    urgent) value=1 ;;
+    high) value=2 ;;
+    medium) value=3 ;;
+    low) value=4 ;;
+    *) die "no priority named $2: use urgent, high, medium, low or none" ;;
+    esac
+    args+=(--argjson priority "$value")
+  fi
+  if [[ -n "$1" ]]; then
+    value=$(assignee_id "$1") || exit 1
+    args+=(--argjson assigneeId "$value")
+  fi
+  if [[ -n "$3" ]]; then
+    value=$(issue_uuid "$3") || exit 1
+    args+=(--arg parentId "$value")
+  fi
+}
+
+need_value() {
   [[ -n "${2:-}" ]] || die "$1 needs a value"
+}
+need_file() {
+  need_value "$@"
   [[ -f "$2" ]] || die "no such file: $2"
 }
 
@@ -831,14 +888,14 @@ linear_get() {
   [[ $# -eq 1 ]] || die "usage: keel linear get <ID>"
   gql 'query($id: String!) { issue(id: $id) {
       identifier title description url branchName priority
-      state { name type } team { key } project { name } parent { identifier title }
+      state { name type } team { key } project { name } parent { identifier title } assignee { name }
       relations { nodes { type relatedIssue { identifier title state { name } } } }
       inverseRelations { nodes { type issue { identifier title state { name } } } }
       comments { nodes { body createdAt user { name } } } } }' --arg id "$1" | jq '.issue'
 }
 
 linear_create() {
-  local team="$1" title="" body="" project="" blocked=() tid org pid data id url
+  local team="$1" title="" body="" project="" assignee="" priority="" parent="" blocked=() tid org pid data id url
   shift
   while (($#)); do
     case "$1" in
@@ -846,7 +903,10 @@ linear_create() {
     --body) body="${2:-}" && shift 2 ;;
     --project) project="${2:-}" && shift 2 ;;
     --blocked-by) blocked+=("${2:-}") && shift 2 ;;
-    *) die "usage: keel linear create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]..." ;;
+    --assignee) need_value "$@" && assignee="$2" && shift 2 ;;
+    --priority) need_value "$@" && priority="$2" && shift 2 ;;
+    --parent) need_value "$@" && parent="$2" && shift 2 ;;
+    *) die "usage: keel linear create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]... $ISSUE_FIELDS" ;;
     esac
   done
   [[ -n "$title" ]] || die "create needs --title"
@@ -858,21 +918,25 @@ linear_create() {
     pid=$(project_id "$project") || exit 1
     args+=(--arg projectId "$pid")
   fi
-  data=$(gql 'mutation($teamId: String!, $title: String!, $description: String, $projectId: String) {
-      issueCreate(input: {teamId: $teamId, title: $title, description: $description, projectId: $projectId}) {
-        issue { id identifier url } } }' "${args[@]}") || exit 1
+  issue_field_args "$assignee" "$priority" "$parent"
+  data=$(gql 'mutation($teamId: String!, $title: String!, $description: String, $projectId: String,
+      $assigneeId: String, $priority: Int, $parentId: String) {
+      issueCreate(input: {teamId: $teamId, title: $title, description: $description, projectId: $projectId,
+        assigneeId: $assigneeId, priority: $priority, parentId: $parentId}) {
+        issue { id identifier url assignee { name } } } }' "${args[@]}") || exit 1
   id=$(jq -r '.issueCreate.issue.identifier' <<<"$data")
   url=$(jq -r '.issueCreate.issue.url' <<<"$data")
   local b
   for b in "${blocked[@]}"; do
     linear_relate "$b" blocks "$id" >/dev/null || exit 1
   done
-  echo "$id $url (team $team, workspace $org)"
+  # Names the assignee, since part of a name is enough to pick one.
+  echo "$id $url (team $team, workspace $org$(jq -r '.issueCreate.issue.assignee.name // empty | ", assigned to \(.)"' <<<"$data"))"
 }
 
 linear_update() {
-  local usage="usage: keel linear update <ID> [--state <name>] [--body <file>] | <ID> --state <name> --only-from <state,...>"
-  local id="${1:-}" state="" body="" from="" sid issue now
+  local usage="usage: keel linear update <ID> [--state <name>] [--body <file>] $ISSUE_FIELDS | <ID> --state <name> --only-from <state,...>"
+  local id="${1:-}" state="" body="" from="" assignee="" priority="" parent="" sid issue now
   [[ -n "$id" && "$id" != --* ]] || die "$usage"
   shift
   while (($#)); do
@@ -883,12 +947,15 @@ linear_update() {
       [[ -n "${2:-}" ]] || die "--only-from needs the states to move from, such as Backlog,Todo"
       from="$2" && shift 2
       ;;
+    --assignee) need_value "$@" && assignee="$2" && shift 2 ;;
+    --priority) need_value "$@" && priority="$2" && shift 2 ;;
+    --parent) need_value "$@" && parent="$2" && shift 2 ;;
     *) die "$usage" ;;
     esac
   done
-  [[ -n "$state" || -n "$body" ]] || die "update needs --state or --body"
-  # --only-from leaves the issue as it is when its state is not named, so a --body would be dropped unsaid.
-  [[ -z "$from" || ( -n "$state" && -z "$body" ) ]] || die "--only-from needs --state, and no --body"
+  [[ -n "$state$body$assignee$priority$parent" ]] || die "update needs a field to set: $usage"
+  # --only-from leaves the issue as it is when its state is not named, so any other field would be dropped unsaid.
+  [[ -z "$from" || ( -n "$state" && -z "$body$assignee$priority$parent" ) ]] || die "--only-from needs --state, and no other field"
   local args=(--arg id "$id")
   if [[ -n "$state" ]]; then
     issue=$(gql 'query($id: String!) { issue(id: $id) { state { name } team { states { nodes { id name } } } } }' --arg id "$id")
@@ -906,10 +973,18 @@ linear_update() {
     need_file --body "$body"
     args+=(--rawfile description "$body")
   fi
-  gql 'mutation($id: String!, $stateId: String, $description: String) {
-      issueUpdate(id: $id, input: {stateId: $stateId, description: $description}) {
-        issue { identifier state { name } } } }' "${args[@]}" |
-    jq -r '.issueUpdate.issue | "\(.identifier) \(.state.name)"'
+  issue_field_args "$assignee" "$priority" "$parent"
+  # Prints what Linear now holds for each field set, not what was asked for.
+  gql 'mutation($id: String!, $stateId: String, $description: String, $assigneeId: String, $priority: Int, $parentId: String) {
+      issueUpdate(id: $id, input: {stateId: $stateId, description: $description,
+        assigneeId: $assigneeId, priority: $priority, parentId: $parentId}) {
+        issue { identifier state { name } assignee { name } priority priorityLabel parent { identifier } } } }' "${args[@]}" |
+    jq -r --arg assignee "$assignee" --arg priority "$priority" --arg parent "$parent" '.issueUpdate.issue
+      | ["\(.identifier) \(.state.name)",
+         if $assignee == "" then empty elif .assignee then "assigned to \(.assignee.name)" else "unassigned" end,
+         if $priority == "" then empty elif .priority == 0 then "no priority" else "priority \(.priorityLabel)" end,
+         if $parent == "" then empty else "under \(.parent.identifier)" end]
+      | join(", ")'
 }
 
 linear_comment() {

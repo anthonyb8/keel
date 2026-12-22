@@ -50,9 +50,33 @@ BEGIN_KINDS = {
 }
 # Each issue's state now, for update --only-from; any other issue is in Backlog.
 STATE_NOW = {"ANB-70": "In Progress"}
+# The workspace's active people: Pat's display name is also part of Patricia's
+# name, and two share the first name Sam.
+USERS = [{"id": "user-pat", "name": "Pat Lee", "displayName": "pat", "email": "pat@stub.test"},
+         {"id": "user-patricia", "name": "Patricia Moe", "displayName": "tricia", "email": "tricia@stub.test"},
+         {"id": "user-sam-a", "name": "Sam Ash", "displayName": "sama", "email": "sam.ash@stub.test"},
+         {"id": "user-sam-b", "name": "Sam Birch", "displayName": "samb", "email": "sam.birch@stub.test"}]
+PRIORITIES = ["No priority", "Urgent", "High", "Medium", "Low"]
+
+
+def updated(variables):
+    """The issue as issueUpdate leaves it, holding what the request set."""
+    person = next((u for u in USERS if u["id"] == variables.get("assigneeId")), None)
+    priority = variables.get("priority", 0)
+    parent = variables.get("parentId")
+    return {"identifier": variables["id"], "state": {"name": "Canceled"},
+            "assignee": person and {"name": person["name"]},
+            "priority": priority, "priorityLabel": PRIORITIES[priority],
+            "parent": parent and {"identifier": parent.removeprefix("uuid-")}}
 
 
 def answer(query, variables):
+    if "viewer" in query:
+        return {"viewer": {"id": "user-me"}}
+    if "users(" in query:
+        who = variables["who"].lower()
+        return {"users": {"nodes": [u for u in USERS if who in u["name"].lower()
+                                    or who in u["displayName"].lower() or who == u["email"].lower()]}}
     if "IssueBegin" in query:
         if variables["id"] not in BEGIN_ISSUES:
             return None
@@ -70,9 +94,10 @@ def answer(query, variables):
             issue["labels"] = {"nodes": [{"name": n} for n in labels]}
         return {"issue": issue}
     if "issueCreate" in query:
-        return {"issueCreate": {"issue": {"id": "uuid-ANB-99", "identifier": "ANB-99", "url": "https://linear.test/ANB-99"}}}
+        return {"issueCreate": {"issue": {"id": "uuid-ANB-99", "identifier": "ANB-99", "url": "https://linear.test/ANB-99",
+                                          "assignee": updated({"id": "ANB-99", **variables})["assignee"]}}}
     if "issueUpdate" in query:
-        return {"issueUpdate": {"issue": {"identifier": variables["id"], "state": {"name": "Canceled"}}}}
+        return {"issueUpdate": {"issue": updated(variables)}}
     if "commentCreate" in query:
         return {"commentCreate": {"comment": {"url": "https://linear.test/comment/1"}}}
     if "issueRelationCreate" in query:
@@ -108,8 +133,12 @@ def answer(query, variables):
         if variables["id"] == "ANB-404":
             return None
         if "relations" in query:
-            return {"issue": {"identifier": variables["id"], "title": "stub", "project": {"name": "keel"},
-                              "relations": {"nodes": [{"type": "blocks", "relatedIssue": {"identifier": "ANB-32"}}]}}}
+            issue = {"identifier": variables["id"], "title": "stub", "project": {"name": "keel"},
+                     "relations": {"nodes": [{"type": "blocks", "relatedIssue": {"identifier": "ANB-32"}}]}}
+            # Like Linear, only when the query asks for it.
+            if "assignee" in query:
+                issue["assignee"] = {"name": "Pat Lee"}
+            return {"issue": issue}
         return {"issue": {"id": "uuid-" + variables["id"]}}
     return None
 

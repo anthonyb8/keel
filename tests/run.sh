@@ -868,6 +868,7 @@ check "and never prints the key it sent" test -z "$(grep -F lin_api_WRONG <<<"$e
 out=$(lin "$ACME" get ANB-31)
 eq "get prints the issue as JSON" "keel ANB-32" "$(jq -r '"\(.project.name) \(.relations.nodes[0].relatedIssue.identifier)"' <<<"$out")"
 eq "get asks for the issue by its ID" "ANB-31" "$(last | jq -r .variables.id)"
+eq "with its assignee" "Pat Lee" "$(jq -r .assignee.name <<<"$out")"
 check "with its relations and comments" grep -q "inverseRelations.*comments" <<<"$(last | jq -r .query | tr -d '\n')"
 refute "get on an issue Linear cannot find fails" lin "$ACME" get ANB-404
 eq "search lists matching open issues" "ANB-31" "$(lin "$ACME" search keel skeleton | cut -f1)"
@@ -895,6 +896,39 @@ check "and leaves the state alone" test "$(last | jq -r '.variables | has("state
 updates=$(sent issueUpdate)
 refute "update refuses a state the team does not have" lin "$ACME" update ANB-99 --state Nope
 eq "and sends no update" "$updates" "$(sent issueUpdate)"
+
+# What the last create or update set, besides what every create sends.
+set_fields() { grep 'issueCreate\|issueUpdate' "$T/linear.log" | tail -1 | jq -cS '.variables | del(.id, .teamId, .title, .description)'; }
+eq "create names whom it assigned, found by part of a name" \
+  "ANB-99 https://linear.test/ANB-99 (team ANB, workspace Stub Org, assigned to Sam Birch)" \
+  "$(lin "$ACME" create --title t --body "$T/body.md" --assignee Birch --priority high --parent ANB-31)"
+eq "and sets the assignee, priority and parent" '{"assigneeId":"user-sam-b","parentId":"uuid-ANB-31","priority":2}' "$(set_fields)"
+lin "$ACME" create --title t --body "$T/body.md" >/dev/null
+eq "and sends none of them unasked" '{}' "$(set_fields)"
+eq "update sets them too, and prints what Linear now holds" "ANB-99 Canceled, assigned to Pat Lee, priority Urgent, under ANB-31" \
+  "$(lin "$ACME" update ANB-99 --assignee PAT@stub.test --priority Urgent --parent ANB-31)"
+eq "leaving the state alone" '{"assigneeId":"user-pat","parentId":"uuid-ANB-31","priority":1}' "$(set_fields)"
+lin "$ACME" update ANB-99 --assignee Pat >/dev/null
+eq "an exact display name wins over a name it is part of" '{"assigneeId":"user-pat"}' "$(set_fields)"
+lin "$ACME" update ANB-99 --assignee ME >/dev/null
+eq "--assignee me is the key's owner, in any case" '{"assigneeId":"user-me"}' "$(set_fields)"
+eq "none clears the assignee and the priority" "ANB-99 Canceled, unassigned, no priority" \
+  "$(lin "$ACME" update ANB-99 --assignee none --priority none)"
+eq "sending Linear's empty values" '{"assigneeId":null,"priority":0}' "$(set_fields)"
+writes=$(sent 'issueCreate\|issueUpdate')
+err=$(lin "$ACME" update ANB-99 --assignee Sam 2>&1 >/dev/null)
+eq "a name two people share fails naming both" "keel: Sam matches more than one person: Sam Ash <sam.ash@stub.test>, Sam Birch <sam.birch@stub.test>" "$err"
+err=$(lin "$ACME" create --title t --body "$T/body.md" --assignee Nobody 2>&1 >/dev/null)
+eq "a name nobody has says so" "keel: no active person in this workspace matches Nobody" "$err"
+err=$(lin "$ACME" update ANB-99 --priority soon 2>&1 >/dev/null)
+eq "an unknown priority fails naming the ones there are" "keel: no priority named soon: use urgent, high, medium, low or none" "$err"
+err=$(lin "$ACME" update ANB-99 --state Todo --assignee "" 2>&1 >/dev/null)
+eq "an empty value is refused rather than dropped" "keel: --assignee needs a value" "$err"
+err=$(lin "$ACME" update ANB-99 --parent ANB-404 2>&1 >/dev/null)
+check "a parent Linear cannot find fails with Linear's reason" grep -q "Entity not found" <<<"$err"
+err=$(lin "$ACME" update ANB-99 --state Todo --only-from Backlog --priority low 2>&1 >/dev/null)
+eq "--only-from refuses a field it could drop unsaid" "keel: --only-from needs --state, and no other field" "$err"
+eq "and none of these writes anything" "$writes" "$(sent 'issueCreate\|issueUpdate')"
 
 eq "comment prints the comment's URL" "https://linear.test/comment/1" "$(lin "$ACME" comment ANB-31 --body "$T/body.md")"
 eq "and posts the body file on the issue" "uuid-ANB-31|$(cat "$T/body.md")" "$(last | jq -r '"\(.variables.issueId)|\(.variables.body)"')"
