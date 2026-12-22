@@ -8,6 +8,9 @@ A repository's rules, named by its repo config in `~/.keel/you/repos` and inject
 
 - Write an issue with `/keel-spec`, from `keel template feature`, or `keel template bug` for something broken, and a build too big for one PR from `keel template project`.
   Keep every heading, and say why one is empty. Build an issue with `/keel-pickup ABC-123`, which runs the issue playbook, or the bug-fix playbook for a bug.
+- Linear works in every session whose repo config gives a `[linear]` team and key, through `keel linear`, over Linear's API: no sign-in, MCP server or `linear` command is needed.
+  It reads, searches, files and comments on issues, and sets their state, assignee, priority and parent.
+  Never say Linear cannot be reached without running a `keel linear` read, such as `keel linear get <ID>`, and giving its error, or that a field cannot be set without reading `keel linear --help`.
 
 ## Running things
 

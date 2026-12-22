@@ -69,6 +69,7 @@ After step 1, `~/.claude` is a link to `~/.keel/claude`, and `keel claude` sets 
 - **git-guard.** A `PreToolUse` hook refuses any merge, rebase, cherry-pick or revert that would move a protected branch: the base, the default branch and the repo config's `branches.protected`, as `keel protected` prints them, and any branch when `keel protected` fails.
   What it cannot place, such as a git call inside `bash -c`, it refuses rather than guesses.
 - **Linear.** `keel linear` reaches any Linear workspace over its API: `team`, `get`, `search`, `create`, `update`, `comment`, `relate` and `project`, which takes a project's name or its code, such as `P-ANB-12`, and whose `order` lists its issues blockers first.
+  `create` and `update` also set an issue's assignee, priority and parent.
   The repository picks the workspace through its repo config's `[linear]`: `team`, the team key, and `key`, the name of the env var holding that workspace's API key.
   The key is sent in a header file, never on a command line, and never printed.
 - **Starting an issue.** `keel issue begin [ID]` takes the ID, else the branch name's, and reads the issue's state and open blockers: it exits 0 with `go`, or 2 with `stop` or `ask` and why, counting a blocker from the same project as cleared once a commit on the branch is headed with its ID; `keel linear update <ID> --state <name> --only-from <state,...>` moves an issue only from those states.

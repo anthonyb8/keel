@@ -59,7 +59,7 @@ An issue:
 Write the description to a file, then:
 
 ```
-keel linear create --title "<title>" --body <file> [--project "<name>"] [--blocked-by ABC-1]...
+keel linear create --title "<title>" --body <file> [--project "<name>"] [--blocked-by ABC-1]... [--assignee <me|name|email>] [--priority <urgent|high|medium|low>] [--parent ABC-2]
 ```
 
 It prints the new ID, its URL, and the team and workspace it filed in; check those are the ones you meant.
@@ -70,7 +70,7 @@ A Project:
 2. One `keel linear create` per Breakdown row, in order, with `--project` set and `--blocked-by` from its "Depends on" column, each body filled from the `feature` template, or the `bug` template for a bug issue.
 3. Put the new issue IDs into the project's Breakdown table: `keel linear project update "<name>" --body <file>` with the edited body.
 
-Leave every issue in its default state and unassigned unless the user said otherwise.
+Leave every issue in its default state, unassigned and with no priority, unless the user said otherwise; `keel linear update <ID>` takes the same three flags for one already filed.
 
 ## 8. Report
 
