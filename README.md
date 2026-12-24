@@ -38,6 +38,19 @@ keel's rules in `rules/keel.md` import your `CLAUDE.md`, and keel's settings are
 
 Requires `claude`, `treehouse`, `jq` and `git`.
 
+### As a plugin
+
+```
+/plugin marketplace add anthonyb8/keel
+/plugin install keel@keel
+```
+
+The plugin is keel's skills, agents, playbooks, rules, git-guard and Stop hook, with commands named `/keel:ship` in place of `/keel-ship`, and `/keel` as `/keel:route`.
+It leaves out what needs an install: treehouse's pool trees, the permission lists, stats, evals and `/keel-reflect`.
+Beside an installed keel its hooks do nothing, so the two never both act on a session.
+
+`plugin/` is generated: after changing anything it is built from, run `python3 -I rails/lib/build-plugin.py` and commit the result, or `tests/run.sh` fails.
+
 Before the switch, `keel claude` runs `claude` with `CLAUDE_CONFIG_DIR=~/.keel/claude`.
 Its login, transcripts, memory, plugins and background jobs live there, apart from harness's.
 The variable is set by `keel claude` alone, never in the shell or a settings file.

@@ -115,6 +115,7 @@
 #   keel hook <name>          Claude Code hook entry point, event JSON on stdin:
 #                               context          SessionStart (the router and the repository's rules)
 #                                                and SubagentStart (its rules only)
+#                               rules            the same two events, in the plugin only: keel's rules
 #                               worktree-create  WorktreeCreate
 #                               worktree-remove  WorktreeRemove
 #                               subagent-stop    SubagentStop
@@ -157,6 +158,17 @@ RUNS_DIR="$STATE_DIR/runs"
 STALE_FILE="$STATE_DIR/stale"
 VERDICTS_DIR="$STATE_DIR/verdicts"
 REPOS_DIR="$HOME/.keel/you/repos"
+# Set in the copy lib/build-plugin.py makes for Claude Code's plugin cache.
+# There keel is on the Bash tool's PATH alone, so a contract's done check,
+# which the Stop hook runs, would not find it.
+PLUGIN=""
+# shellcheck disable=SC2088 # shown to Claude, never opened
+KEEL_RULES="~/.keel/claude/CLAUDE.md"
+if [[ -f "$KEEL_ROOT/.claude-plugin/plugin.json" ]]; then
+  PLUGIN=1
+  KEEL_RULES="keel's rules"
+  export PATH="$KEEL_ROOT/bin:$PATH"
+fi
 
 die() {
   echo "keel: $*" >&2
@@ -213,6 +225,10 @@ npm_ci() {
 # no router: it carries out one step of its parent's playbook, so it is told to
 # follow its brief. A broken config never stops a session: it starts told why
 # it has no rules.
+#
+# In the plugin it also says where keel's files are, since Claude Code fills in
+# ${CLAUDE_PLUGIN_ROOT} only in a skill or agent it loads itself, and playbooks
+# are read by path.
 hook_context() {
   local input event cwd config file rules context=""
   input=$(cat)
@@ -223,13 +239,19 @@ hook_context() {
   else
     context=$(cat "$METHOD_DIR/router.md")
   fi
+  if [[ -n "$PLUGIN" ]]; then
+    context=${context//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}
+    context+=$'\n\n'"Where a keel file says \${CLAUDE_PLUGIN_ROOT}, it means $KEEL_ROOT; write that path out, since the variable is not set in Bash. The skill /keel:<name> is $KEEL_ROOT/skills/<name>/SKILL.md."
+    [[ -d "$HOME/.keel/you" ]] ||
+      context+=$'\n'"~/.keel/you does not exist yet: when a step needs the user's voice, opinions or a repo config, offer to make it with \`keel init\`."
+  fi
   # Run from cwd with no key, so no argument can be taken for a key.
   if ! config=$(cd "$cwd" 2>&1 && python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" --json --sources 2>&1); then
     context+=$'\n\n'"keel cannot read the repo config in ~/.keel/you/repos, so this session has no repository rules and keel's commands here fail until it is fixed: ${config//keel: /}"
   elif file=$(jq -r '.sources.match // empty' <<<"$config") && [[ -n "$file" ]]; then
     rules=$(jq -r '.value.rules // empty' <<<"$config")
     if [[ -n "$rules" && -f "$REPOS_DIR/$rules" ]]; then
-      context+=$'\n\n'"Rules for this repository, from ~/.keel/you/repos/$rules, which its repo config $file names. They hold alongside ~/.keel/claude/CLAUDE.md and win where the two disagree."$'\n\n'"$(cat "$REPOS_DIR/$rules")"
+      context+=$'\n\n'"Rules for this repository, from ~/.keel/you/repos/$rules, which its repo config $file names. They hold alongside $KEEL_RULES and win where the two disagree."$'\n\n'"$(cat "$REPOS_DIR/$rules")"
     elif [[ -n "$rules" ]]; then
       context+=$'\n\n'"This repository's config, $file, names the rules file $rules, which ~/.keel/you/repos does not have, so this session has no repository rules."
     fi
@@ -245,6 +267,27 @@ hook_context() {
   jq -n --arg event "$event" --arg context "$context" \
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
 }
+
+# The plugin's rules, which an installed keel has as its CLAUDE.md: a plugin's
+# CLAUDE.md is never loaded. A hook of its own, since the context one hook adds
+# is cut at 10,000 characters and the router and a repository's rules need theirs.
+hook_rules() {
+  local event rules
+  event=$(jq -r .hook_event_name)
+  rules=$(cat "$KEEL_ROOT/rules/keel.md")
+  jq -n --arg event "$event" --arg context "${rules//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}" \
+    '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
+}
+
+# Whether an installed keel's hooks are in the user's settings. The plugin's
+# then do nothing, or every rule, done check and verdict would come twice.
+installed_keel() {
+  jq -e '[.hooks[]?[]?.hooks[]?.command // empty] | any(contains(".local/bin/keel\" hook"))' \
+    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" >/dev/null 2>&1
+}
+
+# Whether a hook's agent_type is keel's verifier, which the plugin names keel:verifier.
+is_verifier() { [[ "$1" == keel-verifier || "$1" == keel:verifier ]]; }
 
 # Replaces Claude Code's own `git worktree add` for EnterWorktree, `claude
 # --worktree` and subagents with worktree isolation, so all of them get a
@@ -332,7 +375,7 @@ hook_subagent_stop() {
   # This fires each time a verifier ends a turn, including a pause to wait on
   # background work and the stop after its handback, whose last message holds
   # no text; record_verdict keeps the verdict it states over those.
-  if [[ "$(jq -r '.agent_type // ""' <<<"$input")" == keel-verifier ]]; then
+  if is_verifier "$(jq -r '.agent_type // ""' <<<"$input")"; then
     record_verdict "$cwd" "$(jq -r '.last_assistant_message // ""' <<<"$input")" "$agent_id"
   fi
   entry=$(pool_entry "$cwd")
@@ -1103,6 +1146,10 @@ init() {
 
 version() {
   local current
+  if [[ -n "$PLUGIN" ]]; then
+    echo "${KEEL_ROOT##*/} (the plugin)"
+    return
+  fi
   current=$(readlink "$HOME/.keel/current") || die "no ~/.keel/current; run install.sh from a keel checkout"
   # -ef, since install.sh records the real path and $HOME may not be one.
   if [[ "$(dirname "$current")" -ef "$VERSIONS_DIR" ]]; then
@@ -1825,7 +1872,7 @@ Keep going, or write $dir/giveup.md saying why you are stuck." '{decision: "bloc
 hook_handback() {
   local input
   input=$(cat)
-  [[ "$(jq -r '.agent_type // ""' <<<"$input")" == keel-verifier ]] || return 0
+  is_verifier "$(jq -r '.agent_type // ""' <<<"$input")" || return 0
   record_verdict "$(jq -r .cwd <<<"$input")" "$(jq -r '.tool_input.message // ""' <<<"$input")" "$(jq -r '.agent_id // ""' <<<"$input")"
 }
 
@@ -3015,6 +3062,14 @@ if [[ "$HELPED" == *" $cmd "* ]] &&
   exit 0
 fi
 
+if [[ -n "$PLUGIN" ]]; then
+  case "$cmd" in
+  update | rollback | use) die "the plugin is updated through /plugin, not keel $cmd" ;;
+  claude | stats | dash | reflect | eval) die "keel $cmd needs an installed keel; the plugin does not have it" ;;
+  hook) installed_keel && exit 0 ;;
+  esac
+fi
+
 case "$cmd" in
 claude)
   # Unset too, so one started from a keel session from before the switch uses ~/.claude.json.
@@ -3086,6 +3141,7 @@ stack)
 hook)
   case "${1:-}" in
   context) hook_context ;;
+  rules) hook_rules ;;
   worktree-create) hook_worktree_create ;;
   worktree-remove) hook_worktree_remove ;;
   subagent-stop) hook_subagent_stop ;;
