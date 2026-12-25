@@ -30,7 +30,7 @@ What holds the agent to it:
 
 Issues come from Linear when a repo config names a team, else from GitHub or your own description.
 Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool when it is installed, else from plain `git worktree`.
-`keel init`, which Claude can run for you, makes `~/.keel/you`, which holds your voice, opinions and [repo configs](docs/config.md).
+`keel init`, which Claude can run for you, makes `~/.keel/you`, which holds your own rules, voice, opinions and [repo configs](docs/config.md).
 
 ## Layout
 

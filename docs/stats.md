@@ -12,7 +12,7 @@ keel stats --json --since 2026-11-10 --repo app
 `keel dash`, with the same options, writes the same numbers into one page, `~/.local/state/keel/dash.html`, and opens it.
 On a server with a laptop connected through [tether](https://github.com/anthonyb8/tether), it serves the page once on `127.0.0.1` and opens `http://localhost:<port>/` in the laptop's tether browser with `tether open`; the server stops after the page loads, or after two minutes if it never does, so nothing is left running.
 Without a tethered laptop it uses `xdg-open` or `open`, and with neither, or when one fails, it prints the path or URL to open by hand.
-The page needs no server and no network, follows the system's light or dark setting, and opens a view straight from `#overview`, `#skills` or `#scripts`.
+The page needs no server and no network, follows the system's light or dark setting, and opens a view straight from `#overview`, `#playbooks`, `#skills` or `#scripts`.
 Playbooks lists every playbook in `playbooks/`, those with no runs in range greyed, and lays the chosen one out step by step: what started its runs, each step's done and skipped counts, its agent time, tokens and turns per run, and the chosen step's text.
 Skills lists every skill installed, keel's in `skills/` and your own in `~/.claude/skills/`, each tagged with how it mostly runs (a playbook step, typed by you, called by the agent, the verifier or the router); those not run in range sit greyed below the rest, and "Run in range" hides them.
 The header carries the keel galley, which is also the page's icon, and names `--since` or `--repo` beside the title when either is given.

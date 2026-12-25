@@ -244,6 +244,19 @@ hook_rules() {
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
 }
 
+# The user's own rules, once they have written some, unless their CLAUDE.md is
+# a link to the file or imports it, when Claude Code loads it already.
+hook_yours() {
+  local event own="$HOME/.keel/you/CLAUDE.md" main="$CLAUDE_DIR/CLAUDE.md"
+  event=$(jq -r .hook_event_name)
+  [[ -f "$own" ]] || return 0
+  cmp -s "$own" "$TEMPLATES_DIR/you/CLAUDE.md" && return 0
+  [[ "$main" -ef "$own" ]] && return 0
+  grep -qsE '^@.*\.keel/you/CLAUDE\.md' "$main" && return 0
+  jq -n --arg event "$event" --rawfile rules "$own" \
+    '{hookSpecificOutput: {hookEventName: $event, additionalContext: ("The user'"'"'s own rules, from ~/.keel/you/CLAUDE.md:\n\n" + $rules)}}'
+}
+
 # Whether the hooks of a keel from before it was a plugin, put in place by its
 # install.sh, are in the user's settings. The plugin's then do nothing, or
 # every rule, done check and verdict would come twice.
@@ -399,6 +412,10 @@ hook_subagent_stop() {
 sweep() {
   local apply=0 entry path held
   [[ "${1:-}" == "--apply" ]] && apply=1
+  if ! command -v treehouse >/dev/null; then
+    echo "treehouse is not installed, so there is no pool to sweep"
+    return 0
+  fi
   refresh_stale
   while IFS= read -r entry; do
     path=$(jq -r .path <<<"$entry")
@@ -2987,6 +3004,7 @@ hook)
   case "${1:-}" in
   context) hook_context ;;
   rules) hook_rules ;;
+  yours) hook_yours ;;
   worktree-create) hook_worktree_create ;;
   worktree-remove) hook_worktree_remove ;;
   subagent-stop) hook_subagent_stop ;;

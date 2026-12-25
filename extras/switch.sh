@@ -60,7 +60,8 @@ copy_over() { # copy_over <file in extras> <path>
 jq -e . "$CONFIG/settings.json" >/dev/null || die "$CONFIG/settings.json is not valid JSON"
 
 [[ -n "$RUN" ]] || echo "Would do this; --run does it:"
-step "take the old keel's hooks out of $CONFIG/settings.json" drop_hooks "$CONFIG/settings.json"
+grep -qF '.local/bin/keel\" hook' "$CONFIG/settings.json" &&
+  step "take the old keel's hooks out of $CONFIG/settings.json" drop_hooks "$CONFIG/settings.json"
 for l in "$CONFIG"/skills/* "$CONFIG"/agents/*; do
   old_link "$l" && step "remove the link $l" rm "$l"
 done

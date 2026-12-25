@@ -3155,7 +3155,7 @@ cp -r "$ROOT" "$P" && rm -rf "$P/.git"
 eq "keel version is the folder Claude Code keeps it in" "0123abcd" "$("$P/bin/keel" version)"
 # A hook left out never fires: each event must reach the keel hook for it.
 eq "each hook event is wired to keel's hook for it" \
-  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse git-guard' 'SessionStart context' 'SessionStart rules' 'Stop stop' 'SubagentStart context' 'SubagentStart rules' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
+  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse git-guard' 'SessionStart context' 'SessionStart rules' 'SessionStart yours' 'Stop stop' 'SubagentStart context' 'SubagentStart rules' 'SubagentStart yours' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
   "$(jq -r '.hooks | to_entries[] | .key + " " + (.value[].hooks[].command | ltrimstr("\"${CLAUDE_PLUGIN_ROOT}/bin/keel\" hook "))' "$P/hooks/hooks.json" | sort)"
 eq "git-guard guards Bash and blocks the command when it cannot run" "Bash block" \
   "$(jq -r '.hooks.PreToolUse[0] | "\(.matcher) \(.hooks[0].onFailure)"' "$P/hooks/hooks.json")"
@@ -3187,6 +3187,19 @@ eq "but no router: only the user's /keel:mode starts one" "0|1" \
   "$(phook context SessionStart | added | grep -ciE 'playbook|router')|$(grep -c '^disable-model-invocation: true$' "$P/skills/mode/SKILL.md")"
 eq "and its subagents, which may be another plugin's, are told nothing of delegation" "0" \
   "$(phook context SubagentStart | added | grep -ciE 'playbook|delegate')"
+# Your own rules, which a plugin install links to nothing that Claude Code reads.
+eq "the starter file, with no rule of yours yet, is not added" "" "$(phook yours SessionStart)"
+cp "$YOU/CLAUDE.md" "$T/own-rules.md"
+echo "- The own word is HERON." >>"$YOU/CLAUDE.md"
+eq "a session and its subagents get the rules you write in ~/.keel/you/CLAUDE.md" "1 1" \
+  "$(phook yours SessionStart | added | grep -c HERON) $(phook yours SubagentStart | added | grep -c HERON)"
+ln -s "$YOU/CLAUDE.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+eq "but not twice, when your CLAUDE.md is a link to them" "" "$(phook yours SessionStart)"
+rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+echo '@~/.keel/you/CLAUDE.md' >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+eq "or imports them" "" "$(phook yours SessionStart)"
+rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+mv "$T/own-rules.md" "$YOU/CLAUDE.md"
 for h in rules context; do
   check "the $h hook's context is under the 10,000 characters Claude Code cuts it at" \
     test "$(phook "$h" SessionStart | added | wc -m)" -lt 10000
@@ -3248,6 +3261,8 @@ eq "a branch with no worktree gets one again" "feature/plain" "$(git -C "$(bare 
 stopped() { # stopped <agent id> <its tree>
   phook subagent-stop SubagentStop "{\"agent_type\": \"Explore\", \"agent_id\": \"$1\", \"cwd\": \"$2\"}" 2>/dev/null
 }
+eq "keel sweep says there is no pool to sweep" "exit 0|treehouse is not installed, so there is no pool to sweep" \
+  "$(swept=$(cd "$PR" && bare "$PK" sweep 2>&1) && echo "exit 0|$swept")"
 A1=$(bare tree_for agent-a1) A2=$(bare tree_for agent-a2)
 touch "$A2/unsaved"
 bare stopped a1 "$A1"
@@ -3278,7 +3293,7 @@ JSON
 ln -sfn "$YOU/settings.json" "$HOME/.claude/settings.json"
 state() { (cd "$HOME" && find .claude .local/bin .config .zshrc .keel/you/settings.json -printf '%p %l\n' | sort; cat "$YOU/settings.json"); }
 eq "beside the old keel the plugin's hooks do nothing" "" \
-  "$(phook rules SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"
+  "$(phook rules SessionStart)$(phook yours SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"
 was=$(state)
 refute "without the plugin installed, switch.sh refuses" "$ROOT/extras/switch.sh" --run
 eq "changing nothing" "$was" "$(state)"
@@ -3290,6 +3305,8 @@ check "--run switches" "$ROOT/extras/switch.sh" --run
 eq "the old hooks go, while your own hook, permissions and settings stay" \
   '{"hooks":{"PreToolUse":[{"hooks":[{"command":"mine","type":"command"}],"matcher":"Bash"}]},"permissions":{"deny":["Bash(git reset:*)"]},"theme":"light"}' \
   "$(jq -cS . "$YOU/settings.json")"
+"$ROOT/extras/switch.sh" --run >/dev/null
+check "switching again keeps the copy of your settings from before" grep -q "hook stop" "$HOME/.keel/settings.before-plugin.json"
 check "in the file settings.json links to" test -L "$HOME/.claude/settings.json"
 eq "the old skills and agents go, and yours stay" "mine|" "$(ls "$HOME/.claude/skills")|$(ls "$HOME/.claude/agents")"
 eq "your own rules are what every session loads" "$YOU/CLAUDE.md" "$(readlink "$HOME/.claude/CLAUDE.md")"
