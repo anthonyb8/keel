@@ -1,13 +1,13 @@
 ---
 name: ship
-description: Commit, verify, push and open a pull request for the current branch. Use when the user invokes /keel:ship or asks to commit, push or open a PR, when /keel:pickup on a project reaches an issue's commit or the final PR, or when an approved contract grants the step.
-argument-hint: "[commit | push | pr] [skip-verify]"
+description: Commit, verify, push and open a pull request for the current branch, or merge one with the method the user names. Use when the user invokes /keel:ship or asks to commit, push, open a PR or merge one, when /keel:mode on a project reaches an issue's commit or the final PR, or when an approved contract grants the step.
+argument-hint: "[commit | push | pr] [skip-verify] | merge <squash|commit> [PR number]"
 ---
 
 # Ship the current branch
 
 Running this skill is not itself an ask.
-Run it only for an ask the Git rules already accept: the user invoking `/keel:ship`, the user asking in their message ("commit this", "push it", "open the PR"), `/keel:pickup` on a project, or a contract's grants.
+Run it only for an ask the Git rules already accept: the user invoking `/keel:ship`, the user asking in their message ("commit this", "push it", "open the PR"), `/keel:mode` on a project, or a contract's grants.
 It covers exactly the steps that ask names, once each:
 
 | Invocation | Steps |
@@ -15,6 +15,7 @@ It covers exactly the steps that ask names, once each:
 | `/keel:ship commit` | check, commit |
 | `/keel:ship push` | check, commit, verify, push |
 | `/keel:ship` or `/keel:ship pr` | check, commit, verify, push, open the PR |
+| `/keel:ship merge` | merge the PR: follow `${CLAUDE_PLUGIN_ROOT}/skills/ship/merge.md` alone, none of the steps below |
 
 It covers this one run.
 The next change needs its own ask.
@@ -55,7 +56,7 @@ Fill the project's PR template as VOICE.md describes, adding nothing to it, and 
 It adds a `Fixes` line itself for each issue of the run or the branch's commits the body does not link, and lists them under `fixes`.
 When the branch already has an open PR into the base it pushes and prints that PR's URL, and editing its title or body is a separate ask.
 When a push lists issues under `unlinked`, tell the user the open PR does not link them yet and offer the edit; do not make it.
-Never merge, approve or retarget a PR, and leave labels and reviewers alone.
+Opening a PR is no ask to merge it: never merge, approve or retarget it here, and leave labels and reviewers alone.
 
 ## 5. Report
 

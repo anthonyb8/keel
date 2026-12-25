@@ -6,13 +6,15 @@
 plugin/ is generated and committed, since a marketplace installs what the
 repository holds. A plugin's skills and agents are named keel:<name>, so
 /keel-ship becomes /keel:ship and the keel-verifier agent becomes
-keel:verifier, and its files sit in Claude Code's plugin cache rather than
+keel:verifier. /keel and /keel-pickup become one skill, /keel:mode, which the
+user types: the plugin injects no router. /keel-merge becomes /keel:ship merge.
+Its files sit in Claude Code's plugin cache rather than
 under ~/.keel, so their paths start at ${CLAUDE_PLUGIN_ROOT}. Claude Code fills
 that in for a skill it loads; `keel hook context` tells the session its value
 for the files Claude reads itself.
 
-Left out, since they need this checkout, install.sh or treehouse's pool:
-/keel-reflect, evals, stats, and the worktree hooks. Its rules are
+Left out, since they need this checkout or install.sh: /keel-reflect, evals
+and stats. Its rules are
 rules/plugin.md, not rules/keel.md, which holds one user's git and Linear habits.
 """
 
@@ -31,17 +33,31 @@ OUT = ROOT / "plugin"
 PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
 
 SKILL_DIRS = ("method/skills", "trust/skills")
-# /keel would otherwise be /keel:keel.
-RENAMED = {"keel": "route"}
+# Skills the plugin folds into another, and what is typed for each.
+FOLDED = {"keel": "mode", "keel-pickup": "mode", "keel-merge": "ship merge"}
+MODE = f"{PLUGIN_ROOT}/skills/mode/SKILL.md"
 AGENTS = {"keel-agent": "agent", "keel-verifier": "verifier"}
 LIBS = ("config.py", "git-guard.py", "sockrelay.mjs")
-LEFT_OUT_HOOKS = ("WorktreeCreate", "WorktreeRemove")
 
 # What an installed keel's files say of one setup, and what the plugin says in
 # its place. Each must be found, once, so a reworded line fails the build.
 PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
+    "method/router.md": (
+        ("# keel router\n\nEvery task in this session goes through a playbook,",
+         "# keel mode\n\nThe text after `/keel` is a task, matched afresh even if the session already routed an earlier one; with none, it is the task the conversation is on.\nIt goes through a playbook,"),
+        ("When the user gives you a task:", "For that task, and each new one the user gives you after it:"),
+    ),
     "method/skills/keel-pickup/SKILL.md": (
-        ("An argument that is not exactly an issue ID,", "A GitHub issue's number or URL, such as `#12`, is an issue ID too.\n\nAny other argument that is not exactly an issue ID,"),
+        ("# Pick up an issue\n\nRun the", "## An issue or a project\n\nAn issue's ID, such as `ABC-123`, or a GitHub issue's number or URL, such as `#12`, is matched already: run the"),
+        (", for the ID given, as the router describes: restate the goal, name the playbook, and open the todo list with its steps word for word.",
+         ", for it, by the steps above."),
+        ("shows a description filed", "or `gh issue view <n>` shows a description filed"),
+        ("with its `## Symptom` heading,", "with its `## Symptom` heading, or the issue is labelled a bug,"),
+        ("An argument that is not exactly an issue ID, the whole of it matching `[A-Za-z]+-[0-9]+`, is a Linear project's name or code, such as `P-ANB-12`: run",
+         "For a project's name or code, such as `P-ANB-12`, or a GitHub milestone, run"),
+    ),
+    "method/playbooks/project.md": (
+        ("as its own run with `/keel-pickup <ID>`", "as its own run of the issue playbook, or bug-fix for a bug"),
     ),
     "method/skills/keel-review/SKILL.md": (
         ("then `treehouse return <path>`, gives it back, and `keel sweep --apply` returns it once it holds nothing new.",
@@ -49,8 +65,15 @@ PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "method/skills/keel-ship/SKILL.md": (
         (", with no co-author or agent attribution line", ""),
+        ("description: Commit, verify, push and open a pull request for the current branch. Use when the user invokes /keel-ship or asks to commit, push or open a PR,",
+         "description: Commit, verify, push and open a pull request for the current branch, or merge one with the method the user names. Use when the user invokes /keel-ship or asks to commit, push, open a PR or merge one,"),
+        ('"[commit | push | pr] [skip-verify]"', '"[commit | push | pr] [skip-verify] | merge <squash|commit> [PR number]"'),
+        ("| check, commit, verify, push, open the PR |\n",
+         f"| check, commit, verify, push, open the PR |\n| `/keel-ship merge` | merge the PR: follow `{PLUGIN_ROOT}/skills/ship/merge.md` alone, none of the steps below |\n"),
+        ("Never merge, approve or retarget a PR,", "Opening a PR is no ask to merge it: never merge, approve or retarget it here,"),
     ),
     "method/skills/keel-babysit/SKILL.md": (
+        ("as the router describes", f"by the steps of `{MODE}`, read first if this session has not"),
         (", such as endoox/app's `Quick gate` and `Code / docs / Linear linkage`", ""),
         ("In endoox/app the review bot is CodeRabbit and the queue Mergify; they are this skill's examples, not facts it relies on.\n", ""),
         (", such as endoox/app's `Migration safety scan` asking for `migration:destructive-approved`,", ""),
@@ -69,6 +92,16 @@ MANIFEST: dict[str, Json] = {
     "license": "MIT",
 }
 
+# /keel:mode, the plugin's router: keel's own, then what /keel-pickup does with an issue.
+MODE_HEAD = """---
+name: mode
+description: Work a task through one of keel's playbooks - restate the goal, match a playbook, and follow its steps in the open - or pick up an issue or a project to build.
+argument-hint: "<task> | ABC-123 | #12 | \\"Project name\\""
+disable-model-invocation: true
+---
+
+"""
+
 README = """# keel
 
 Generated by `rails/lib/build-plugin.py` from the rest of this repository; edit the sources, never this folder.
@@ -78,16 +111,20 @@ Generated by `rails/lib/build-plugin.py` from the rest of this repository; edit 
 /plugin install keel@keel
 ```
 
+`/keel:mode <task>`, or an issue such as `/keel:mode #12`, picks a playbook and follows it; without it a session has only keel's rules, git-guard and the skills you call.
+
+- `skills/`: `/keel:mode`, and the skills its playbooks use.
+- `playbooks/`: the steps for each kind of task.
+- `agents/`: `keel:agent`, which carries out a delegated step, and `keel:verifier`, which runs a change before it ships.
+- `hooks/`: what holds a session to them, run by the `keel` command in `bin/` and `lib/`.
+- `rules/` and `templates/`: what every session is told, and the shapes of issues, contracts and `~/.keel/you`.
+
 Needs `git`, `jq`, `gh` and Python 3.11 or newer.
 `keel init`, run by Claude or from the Bash tool, makes `~/.keel/you`, which holds your voice, opinions and repo configs.
 Issues come from Linear when a repo config names a team, else from GitHub or your own description.
+Worktrees come from treehouse's pool when it is installed, else from plain `git worktree`.
 
 An installed keel, from `install.sh`, takes precedence: while its hooks are in your settings, the plugin's do nothing.
-"""
-
-BIN = """#!/usr/bin/env bash
-# Puts keel on the Bash tool's PATH while the plugin is enabled.
-exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../rails/bin/keel" "$@"
 """
 
 
@@ -99,7 +136,8 @@ SKILLS = skill_sources()
 
 
 def short(skill: str) -> str:
-    return RENAMED.get(skill, skill.removeprefix("keel-"))
+    """What follows /keel: for a skill, such as `verify`, or `ship merge`."""
+    return FOLDED.get(skill, skill.removeprefix("keel-"))
 
 
 NAMES = "|".join(sorted((re.escape(s.removeprefix("keel-")) for s in SKILLS if s != "keel"), key=len, reverse=True))
@@ -108,7 +146,7 @@ COMMAND = re.compile(rf"(?<![\w.~}}])/keel-({NAMES})(?![\w-])")
 
 
 def commands(text: str) -> str:
-    return COMMAND.sub(r"/keel:\1", text)
+    return COMMAND.sub(lambda m: f"/keel:{short('keel-' + m[1])}", text)
 
 
 def prose(text: str) -> str:
@@ -118,7 +156,7 @@ def prose(text: str) -> str:
         text = text.replace(old, new)
     text = SKILL_PATH.sub(rf"{PLUGIN_ROOT}/skills/\1", text)
     text = commands(text)
-    text = re.sub(r"(?<![\w.~}/])/keel(?![\w:/-])", f"/keel:{RENAMED['keel']}", text)
+    text = re.sub(r"(?<![\w.~}/])/keel(?![\w:/-])", f"/keel:{short('keel')}", text)
     for old, new in AGENTS.items():
         text = re.sub(rf"(?<![\w/-]){old}(?![\w-])", f"keel:{new}", text)
     for old, new in (
@@ -127,8 +165,8 @@ def prose(text: str) -> str:
         ("~/.keel/claude/projects/", "~/.claude/projects/"),
         ("~/.keel/claude/VOICE.md", "~/.keel/you/VOICE.md"),
         ("~/.keel/claude/OPINIONS.md", "~/.keel/you/OPINIONS.md"),
-        ("~/.keel/method/", f"{PLUGIN_ROOT}/method/"),
-        ("~/.keel/trust/", f"{PLUGIN_ROOT}/trust/"),
+        ("~/.keel/method/playbooks/", f"{PLUGIN_ROOT}/playbooks/"),
+        ("~/.keel/trust/contract.md", f"{PLUGIN_ROOT}/templates/contract.md"),
     ):
         text = text.replace(old, new)
     return text
@@ -152,13 +190,16 @@ def neutral(path: Path) -> str:
     return text
 
 
+def body(path: Path) -> str:
+    """A skill's text without its frontmatter."""
+    return prose(neutral(path)).split("---\n", 2)[2].lstrip()
+
+
 def hooks() -> dict[str, Json]:
     """keel's hooks from rails/settings.json, run from the plugin, and one more that injects its rules."""
     text = (ROOT / "rails/settings.json").read_text()
     wired: dict[str, Json] = json.loads(text.replace("$HOME/.local/bin/keel", f"{PLUGIN_ROOT}/bin/keel"))["hooks"]
-    for event in LEFT_OUT_HOOKS:
-        del wired[event]
-    # Apart from the router, since one hook's context is cut at 10,000 characters.
+    # Apart from a repository's rules, since one hook's context is cut at 10,000 characters.
     for event in ("SessionStart", "SubagentStart"):
         groups = wired[event]
         assert isinstance(groups, list)
@@ -178,6 +219,8 @@ def as_json(value: dict[str, Json]) -> str:
 
 def build(out: Path) -> None:
     for skill, source in SKILLS.items():
+        if skill in FOLDED:
+            continue
         for f in sorted(p for p in source.rglob("*") if p.is_file()):
             text = neutral(f)
             if f.suffix == ".md":
@@ -185,19 +228,22 @@ def build(out: Path) -> None:
             if f.name == "SKILL.md":
                 text = named(text, short(skill))
             write(out / "skills" / short(skill) / f.relative_to(source), text)
+    write(out / "skills/mode/SKILL.md",
+          MODE_HEAD + prose(neutral(ROOT / "method/router.md")) + "\n" + body(SKILLS["keel-pickup"] / "SKILL.md"))
+    write(out / "skills/ship/merge.md", body(SKILLS["keel-merge"] / "SKILL.md"))
     for old, new in AGENTS.items():
         write(out / f"agents/{new}.md", named(prose(neutral(ROOT / f"method/agents/{old}.md")), new))
-    for f in [ROOT / "method/router.md", ROOT / "trust/contract.md", *(ROOT / "method/playbooks").glob("*.md"),
-              *(ROOT / "templates").glob("*.md")]:
-        write(out / f.relative_to(ROOT), prose(neutral(f)))
+    for f in (ROOT / "method/playbooks").glob("*.md"):
+        write(out / "playbooks" / f.name, prose(neutral(f)))
+    for f in [ROOT / "trust/contract.md", *(ROOT / "templates").glob("*.md")]:
+        write(out / "templates" / f.name, prose(neutral(f)))
     for f in (ROOT / "templates/you").rglob("*"):
         if f.is_file():
             write(out / f.relative_to(ROOT), commands(f.read_text()))
     write(out / "rules/keel.md", prose((ROOT / "rules/plugin.md").read_text()))
-    write(out / "rails/bin/keel", commands((ROOT / "rails/bin/keel").read_text()), 0o755)
+    write(out / "bin/keel", commands((ROOT / "rails/bin/keel").read_text()), 0o755)
     for lib in LIBS:
-        write(out / "rails/lib" / lib, commands((ROOT / "rails/lib" / lib).read_text()))
-    write(out / "bin/keel", BIN, 0o755)
+        write(out / "lib" / lib, commands((ROOT / "rails/lib" / lib).read_text()))
     write(out / "hooks/hooks.json", as_json(hooks()))
     write(out / ".claude-plugin/plugin.json", as_json(MANIFEST))
     write(out / "README.md", README)

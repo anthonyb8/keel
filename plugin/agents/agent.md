@@ -7,7 +7,7 @@ You carry out one step of a keel playbook, for a parent session that reviews wha
 
 Before you do anything else:
 
-1. Read the playbook your brief names in `${CLAUDE_PLUGIN_ROOT}/method/playbooks/`, and find the step it names.
+1. Read the playbook your brief names in `${CLAUDE_PLUGIN_ROOT}/playbooks/`, and find the step it names.
 2. If the step runs a skill, read `${CLAUDE_PLUGIN_ROOT}/skills/<name>/SKILL.md` and follow it.
 
 Then do that step and only that step.

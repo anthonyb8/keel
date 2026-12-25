@@ -17,9 +17,9 @@ Nothing is created until the user says yes to the draft.
 
 ## 2. Kind and size it
 
-- Something broken, whether or not its cause is known: a **bug** issue, which `/keel:pickup` builds through the bug-fix playbook.
+- Something broken, whether or not its cause is known: a **bug** issue, which `/keel:mode` builds through the bug-fix playbook.
 - New or changed behaviour that fits in one PR into the base: a **feature** issue.
-- New or changed behaviour that ships value on its own but needs more than one PR: a **Project**, with one issue per commit, a feature issue or a bug issue, built in order on one branch by `/keel:pickup` on the project.
+- New or changed behaviour that ships value on its own but needs more than one PR: a **Project**, with one issue per commit, a feature issue or a bug issue, built in order on one branch by `/keel:mode` on the project.
 
 Say which, and why, in one line.
 
@@ -75,4 +75,4 @@ Leave every issue in its default state, unassigned and with no priority, unless 
 ## 8. Report
 
 The issue IDs and their URLs.
-Do not branch or start building: `/keel:pickup ABC-123` does that.
+Do not branch or start building: `/keel:mode ABC-123` does that.

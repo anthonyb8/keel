@@ -33,8 +33,10 @@ A repository's rules, named by its repo config in `~/.keel/you/repos` and inject
 - Commit on a feature branch, never a protected one, adding exactly the files touched, in the repository's own commit style and the user's `VOICE.md`.
 - Merge, rebase, cherry-pick and revert on a feature branch only; the `git-guard` hook refuses them on a protected one.
 - Never force-push a shared branch, push to a protected one, or delete a remote branch unasked.
+- Reset, restore, clean, stash, switching the branch of the user's checkout, deleting a branch, tags and git config are the user's: run one only when they ask for it.
 - Before a push that changes behaviour, run `/keel-verify`: a fresh verifier that runs the change. Push once `keel verdict` passes, unless the user skips it, and say so when they do.
-- Merge a PR through `/keel-merge`, and queue one through `keel queue`, once its checks pass.
+- Merge a PR through `/keel-merge`, and queue one through `keel queue`, once its checks pass, and never with `--admin` or `--auto`.
+- Never close, approve or retarget a PR unless the user asks.
 - Invoking `/keel-babysit merge` is the user's ask, for this branch's PR only, for the commits, verified pushes, one ready PR, comments to the review bot and the merge or queue entry its contract grants; `/keel-babysit hold`, or `/keel-babysit` alone, is the same less the merge.
   Its fixed contracts are the only ones started without the user's approval.
 

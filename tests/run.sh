@@ -3655,7 +3655,7 @@ mkdir -p "$(dirname "$P")"
 cp -r "$ROOT/plugin" "$P"
 PK="$P/bin/keel"
 eq "no file Claude reads names an installed keel's commands, agents or paths" "" \
-  "$(cd "$P" && grep -rnE '~/\.keel/(claude|method|trust|current)|/keel-[a-z]|keel-(agent|verifier)|/keel:reflect' --include='*.md' --include='*.json' .)"
+  "$(cd "$P" && grep -rnE '~/\.keel/(claude|method|trust|current)|/keel-[a-z]|keel-(agent|verifier)|/keel:(reflect|pickup|merge|route)' --include='*.md' --include='*.json' .)"
 eq "every keel file a plugin file points at is there" "" \
   "$(cd "$P" && grep -rhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' --include='*.md' --include='*.json' . |
     sed -e 's/^[^}]*}.//' -e 's/\.$//' | sort -u | while read -r f; do [[ -e "$f" ]] || echo "$f"; done)"
@@ -3664,6 +3664,10 @@ eq "and nothing of its author's own setup" "" \
 make_origin "$T/remotes/plugged/app"
 make_clone "$T/remotes/plugged/app" "$T/work/plugged/app"
 PR="$T/work/plugged/app"
+(cd "$PR" && "$PK" run start --playbook bug-fix --goal plugged >/dev/null)
+eq "a run records its steps from the plugin's own playbooks" "true" \
+  "$("$PK" status --json "$PR" | jq '.[0].steps | length > 3')"
+(cd "$PR" && "$PK" run stop stopped >/dev/null)
 # A config dir with no installed keel in it.
 export CLAUDE_CONFIG_DIR="$T/plugin-config"
 mkdir -p "$CLAUDE_CONFIG_DIR"
@@ -3673,8 +3677,10 @@ phook() { # phook <hook> <event> [jq object to add] -> what the plugin's hook pr
 added() { jq -r .hookSpecificOutput.additionalContext; }
 eq "a session gets the rules, with the plugin's command names" "1" \
   "$(phook rules SessionStart | added | grep -c '^- Write an issue with `/keel:spec`')"
-eq "and the router, pointing at the plugin's own playbooks" "$P/method/playbooks/" \
-  "$(phook context SessionStart | added | sed -n 's/^Playbooks live in `\([^`]*\)`.*/\1/p')"
+eq "but no router: only the user's /keel:mode starts one" "0|1" \
+  "$(phook context SessionStart | added | grep -ciE 'playbook|router')|$(grep -c '^disable-model-invocation: true$' "$P/skills/mode/SKILL.md")"
+eq "and its subagents, which may be another plugin's, are told nothing of delegation" "0" \
+  "$(phook context SubagentStart | added | grep -ciE 'playbook|delegate')"
 for h in rules context; do
   check "the $h hook's context is under the 10,000 characters Claude Code cuts it at" \
     test "$(phook "$h" SessionStart | added | wc -m)" -lt 10000
@@ -3720,6 +3726,32 @@ eq "keel review tree makes a worktree on the PR's head, outside the checkout" "$
   "$(git -C "$RT" rev-parse HEAD)|$(git -C "$PR" status --porcelain)"
 eq "and reuses it the next time" "$RT" "$(bare review_7)"
 rm "$T/stubs/gh"
+tree_for() { phook worktree-create WorktreeCreate "{\"name\": \"$1\"}" 2>/dev/null; }
+WT=$(bare tree_for feature/plain)
+eq "a worktree is a plain one on its branch, off the base, outside the checkout" \
+  "feature/plain|$(git -C "$PR" rev-parse origin/main)|" \
+  "$(git -C "$WT" branch --show-current)|$(git -C "$WT" rev-parse HEAD)|$(git -C "$PR" status --porcelain)"
+eq "and asking for the branch again gives the same one" "$WT" "$(bare tree_for feature/plain)"
+remove_tree() { phook worktree-remove WorktreeRemove "{\"worktree_path\": \"$WT\"}" 2>/dev/null; }
+touch "$WT/unsaved"
+refute "removing it is refused while it holds an uncommitted file" bare remove_tree
+check "which is still there" test -f "$WT/unsaved"
+rm "$WT/unsaved"
+check "and works once it is clean" bare remove_tree
+check "which leaves its branch" git -C "$PR" rev-parse --verify --quiet refs/heads/feature/plain
+eq "a branch with no worktree gets one again" "feature/plain" "$(git -C "$(bare tree_for feature/plain)" branch --show-current)"
+stopped() { # stopped <agent id> <its tree>
+  phook subagent-stop SubagentStop "{\"agent_type\": \"Explore\", \"agent_id\": \"$1\", \"cwd\": \"$2\"}" 2>/dev/null
+}
+A1=$(bare tree_for agent-a1) A2=$(bare tree_for agent-a2)
+touch "$A2/unsaved"
+bare stopped a1 "$A1"
+bare stopped a2 "$A2"
+eq "a stopping subagent's empty tree goes, with its branch, and one with work stays" "gone||kept" \
+  "$([[ -e "$A1" ]] || echo gone)|$(git -C "$PR" branch --list agent-a1)|$([[ -f "$A2/unsaved" ]] && echo kept)"
+LT=$(tree_for feature/pooled)
+eq "with treehouse, a worktree is leased from its pool" "keel:feature/pooled" \
+  "$(cd "$PR" && treehouse status --json | jq -r --arg p "$LT" '.[] | select(.path == $p).lease_holder')"
 unset CLAUDE_CONFIG_DIR
 eq "beside an installed keel its hooks do nothing" "" \
   "$(phook rules SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"

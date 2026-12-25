@@ -113,8 +113,8 @@
 #                             Playwright image, on no network but this tree's stack ports, relayed in
 #                             through Unix sockets
 #   keel hook <name>          Claude Code hook entry point, event JSON on stdin:
-#                               context          SessionStart (the router and the repository's rules)
-#                                                and SubagentStart (its rules only)
+#                               context          SessionStart (the router, except in the plugin, and the
+#                                                repository's rules) and SubagentStart (its rules only)
 #                               rules            the same two events, in the plugin only: keel's rules
 #                               worktree-create  WorktreeCreate
 #                               worktree-remove  WorktreeRemove
@@ -143,10 +143,11 @@ set -euo pipefail
 LIB_DIR="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/lib"
 KEEL_ROOT="$(dirname "$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")")"
 METHOD_DIR="$KEEL_ROOT/method"
-TEMPLATES_DIR="$KEEL_ROOT/templates"
+PLAYBOOKS_DIR="$METHOD_DIR/playbooks"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 KEEP_FILE="${KEEL_KEEP:-$HOME/.config/keel/keep}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/keel"
+PLAIN_TREES="$STATE_DIR/worktrees"
 # Releases come from this repository on GitHub; KEEL_REPO, KEEL_GITHUB and
 # KEEL_API point keel at a fork or a mirror.
 KEEL_REPO="${KEEL_REPO:-anthonyb8/keel}"
@@ -158,17 +159,21 @@ RUNS_DIR="$STATE_DIR/runs"
 STALE_FILE="$STATE_DIR/stale"
 VERDICTS_DIR="$STATE_DIR/verdicts"
 REPOS_DIR="$HOME/.keel/you/repos"
-# Set in the copy lib/build-plugin.py makes for Claude Code's plugin cache.
+# Set in the copy lib/build-plugin.py makes for Claude Code's plugin cache,
+# whose bin/, lib/ and playbooks/ sit at its top.
 # There keel is on the Bash tool's PATH alone, so a contract's done check,
 # which the Stop hook runs, would not find it.
 PLUGIN=""
 # shellcheck disable=SC2088 # shown to Claude, never opened
 KEEL_RULES="~/.keel/claude/CLAUDE.md"
-if [[ -f "$KEEL_ROOT/.claude-plugin/plugin.json" ]]; then
+if [[ -f "${LIB_DIR%/*}/.claude-plugin/plugin.json" ]]; then
   PLUGIN=1
+  KEEL_ROOT="${LIB_DIR%/*}"
+  PLAYBOOKS_DIR="$KEEL_ROOT/playbooks"
   KEEL_RULES="keel's rules"
   export PATH="$KEEL_ROOT/bin:$PATH"
 fi
+TEMPLATES_DIR="$KEEL_ROOT/templates"
 
 die() {
   echo "keel: $*" >&2
@@ -226,7 +231,9 @@ npm_ci() {
 # follow its brief. A broken config never stops a session: it starts told why
 # it has no rules.
 #
-# In the plugin it also says where keel's files are, since Claude Code fills in
+# The plugin injects no router and tells a subagent nothing of delegation:
+# there the user types /keel:mode, and a session without it may be another
+# plugin's. It also says where keel's files are, since Claude Code fills in
 # ${CLAUDE_PLUGIN_ROOT} only in a skill or agent it loads itself, and playbooks
 # are read by path.
 hook_context() {
@@ -234,14 +241,14 @@ hook_context() {
   input=$(cat)
   event=$(jq -r .hook_event_name <<<"$input")
   cwd=$(jq -r .cwd <<<"$input")
-  if [[ "$event" == SubagentStart ]]; then
+  if [[ -n "$PLUGIN" ]]; then
+    context="Where a keel file says \${CLAUDE_PLUGIN_ROOT}, it means $KEEL_ROOT; write that path out, since the variable is not set in Bash. The skill /keel:<name> is $KEEL_ROOT/skills/<name>/SKILL.md."
+  elif [[ "$event" == SubagentStart ]]; then
     context="You are a delegate in a keel session: follow your brief and the playbook step it names, and do not route the task or open a playbook of your own."
   else
     context=$(cat "$METHOD_DIR/router.md")
   fi
   if [[ -n "$PLUGIN" ]]; then
-    context=${context//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}
-    context+=$'\n\n'"Where a keel file says \${CLAUDE_PLUGIN_ROOT}, it means $KEEL_ROOT; write that path out, since the variable is not set in Bash. The skill /keel:<name> is $KEEL_ROOT/skills/<name>/SKILL.md."
     if [[ "$event" == SessionStart ]]; then
       if (linear_target "$cwd") >/dev/null 2>&1; then
         context+=$'\n'"This repository's issues are in Linear."
@@ -277,7 +284,7 @@ hook_context() {
 
 # The plugin's rules, which an installed keel has as its CLAUDE.md: a plugin's
 # CLAUDE.md is never loaded. A hook of its own, since the context one hook adds
-# is cut at 10,000 characters and the router and a repository's rules need theirs.
+# is cut at 10,000 characters and a repository's rules need theirs.
 hook_rules() {
   local event rules
   event=$(jq -r .hook_event_name)
@@ -316,6 +323,10 @@ hook_worktree_create() {
   fi
 
   base=$(config_get branches.base "$cwd") || exit 1
+  if ! command -v treehouse >/dev/null; then
+    plain_worktree "$cwd" "$name" "$base"
+    return
+  fi
   local args=(get --lease --lease-holder "keel:$name")
   [[ -n "$base" ]] && args+=(--base "$base")
 
@@ -334,6 +345,37 @@ hook_worktree_create() {
   echo "$path"
 }
 
+# Without treehouse a tree is a plain git worktree, kept under keel's state so
+# it never shows in the user's checkout, on a branch cut from origin's base, or
+# from HEAD where origin has none.
+plain_worktree() { # plain_worktree <dir> <branch> <base>
+  local top path from=HEAD
+  top=$(git -C "$1" rev-parse --show-toplevel) || die "not a git repository: $1"
+  path="$PLAIN_TREES/$(tree_key "$top")/$(tree_key "$2")"
+  if git -C "$top" rev-parse --verify --quiet "refs/heads/$2" >/dev/null; then
+    git -C "$top" worktree add --quiet "$path" "$2" >&2 || die "could not make a worktree at $path"
+  else
+    if [[ -n "$3" ]]; then
+      git -C "$top" fetch --quiet origin "$3" >&2 || true
+      git -C "$top" rev-parse --verify --quiet "refs/remotes/origin/$3" >/dev/null && from="origin/$3"
+    fi
+    git -C "$top" worktree add --quiet --no-track -b "$2" "$path" "$from" >&2 || die "could not make a worktree at $path"
+  fi
+  echo "$path"
+}
+
+# Gives a tree back to treehouse's pool, or removes a plain worktree. git
+# refuses to remove one with uncommitted files, which stays, and says so.
+give_back() {
+  local common
+  if [[ "$1" != "$PLAIN_TREES/"* ]]; then
+    treehouse return "$1" >&2
+    return
+  fi
+  common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || return 1
+  git --git-dir="$common" worktree remove "$1" >&2
+}
+
 # Prints the treehouse status entry for the pool tree at $1, or nothing when
 # the path is not a pool tree.
 pool_entry() {
@@ -348,7 +390,7 @@ pool_entry() {
 # with work in it stays leased so the work can be reviewed. The agent-* branch
 # of a returned tree is deleted, since by then it points at nothing new.
 release_if_empty() {
-  local path="$1" branch held
+  local path="$1" branch held common
   if held=$(run_holding "$path"); then
     echo "kept $path: run $held" >&2
     return 1
@@ -362,11 +404,12 @@ release_if_empty() {
     return 1
   fi
   branch=$(git -C "$path" rev-parse --abbrev-ref HEAD)
+  common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)
   stack_down "$path" >&2
   stack_release "$path"
-  treehouse return "$path" >&2
+  give_back "$path"
   if [[ "$branch" == agent-* ]]; then
-    git -C "$path" branch -D --quiet "$branch" >&2 || true
+    git --git-dir="$common" branch -D --quiet "$branch" >&2 || true
   fi
   echo "returned $path" >&2
 }
@@ -385,6 +428,10 @@ hook_subagent_stop() {
   # no text; record_verdict keeps the verdict it states over those.
   if is_verifier "$(jq -r '.agent_type // ""' <<<"$input")"; then
     record_verdict "$cwd" "$(jq -r '.last_assistant_message // ""' <<<"$input")" "$agent_id"
+  fi
+  if [[ "$cwd/" == "$PLAIN_TREES/"*"/agent-$agent_id/"* ]]; then
+    release_if_empty "$(git -C "$cwd" rev-parse --show-toplevel)" || true
+    return 0
   fi
   entry=$(pool_entry "$cwd")
   [[ -n "$entry" ]] || return 0
@@ -690,7 +737,7 @@ hook_worktree_remove() {
   fi
   stack_down "$path" >&2
   stack_release "$path"
-  treehouse return "$path" >&2
+  give_back "$path"
 }
 
 # Refuses a merge, rebase, cherry-pick or revert that would move a protected
@@ -1344,8 +1391,8 @@ run_start() {
   done
   [[ -n "$playbook" && -n "$goal" ]] || die "run start needs --playbook and --goal"
   # The playbook is read once, so its steps and its hash come from the same version.
-  if [[ -f "$METHOD_DIR/playbooks/$playbook.md" ]]; then
-    book=$(cat "$METHOD_DIR/playbooks/$playbook.md" && echo x)
+  if [[ -f "$PLAYBOOKS_DIR/$playbook.md" ]]; then
+    book=$(cat "$PLAYBOOKS_DIR/$playbook.md" && echo x)
     book=${book%x}
     playbook_hash=$(printf '%s' "$book" | sha256sum | cut -d' ' -f1)
   fi

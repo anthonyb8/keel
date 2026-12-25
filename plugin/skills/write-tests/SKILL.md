@@ -1,6 +1,6 @@
 ---
 name: write-tests
-description: Write the tests a change needs - one per behaviour a user would miss, at the lowest layer that can prove it, each passing a four-question gate before it lands. Use whenever writing or changing tests, or as the test step of /keel:pickup.
+description: Write the tests a change needs - one per behaviour a user would miss, at the lowest layer that can prove it, each passing a four-question gate before it lands. Use whenever writing or changing tests, or as the test step of /keel:mode.
 argument-hint: "[ABC-123 | path]"
 ---
 

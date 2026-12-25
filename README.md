@@ -10,15 +10,16 @@ The setup every Claude session runs in: enforced rails, one front door that pick
 ```
 
 It needs `git`, `gh`, `jq` and Python 3.11 or newer.
-You get keel's skills, agents, playbooks, git-guard and Stop hook, with commands such as `/keel:ship` and `/keel:pickup`.
-Issues come from Linear when a repo config names a team, else from GitHub or your own description.
+Then type `/keel:mode <task>`, or an issue such as `/keel:mode #12`: it picks a playbook and follows it.
+Without it a session has only keel's rules, git-guard and the skills you call, such as `/keel:ship`, so other plugins work beside it.
+Issues come from Linear when a repo config names a team, else from GitHub or your own description, and worktrees from treehouse's pool when it is installed, else from plain `git worktree`.
 
 `plugin/` is generated from the rest of this repository, with its rules from `rules/plugin.md`: after changing anything it is built from, run `python3 -I rails/lib/build-plugin.py` and commit the result, or `tests/run.sh` fails.
 
 ## The full setup
 
 The rest of this page is the whole of keel as its author runs it, whose commands are named `/keel-ship` rather than `/keel:ship`.
-It adds what a plugin cannot hold: pool trees from treehouse, permission lists, stats, evals and `/keel-reflect`.
+It adds what the plugin leaves out: a router in every session, permission lists, stats, evals and `/keel-reflect`.
 Beside it the plugin's hooks do nothing, so the two never both act on a session.
 
 keel was built beside [harness](https://github.com/anthonyb8/harness) and replaces it through `install.sh --global`, one reversible step at a time; [docs/switch.md](docs/switch.md).

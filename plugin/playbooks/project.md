@@ -1,7 +1,7 @@
 # project
 
 Carry a project's issues to one pull request: audit every issue first, stop once for the answers, then build each in order on one branch with a commit per issue.
-Invoking `/keel:pickup` on the project is the ask for one `/keel:ship commit` per issue it builds, one `/keel:ship pr` after the last, and posting each issue's audit answers on it.
+Invoking `/keel:mode` on the project is the ask for one `/keel:ship commit` per issue it builds, one `/keel:ship pr` after the last, and posting each issue's audit answers on it.
 
 ## Steps
 
@@ -15,10 +15,10 @@ Invoking `/keel:pickup` on the project is the ask for one `/keel:ship commit` pe
 
 ### Building
 
-6. End this run with `keel run stop done`, then build each issue still to build, in order, as its own run with `/keel:pickup <ID>`, ending each with `/keel:ship commit` and the last with `/keel:ship pr`, titled for the project, whose body names every issue built.
+6. End this run with `keel run stop done`, then build each issue still to build, in order, as its own run of the issue playbook, or bug-fix for a bug, ending each with `/keel:ship commit` and the last with `/keel:ship pr`, titled for the project, whose body names every issue built.
 
 An issue's build that fails and cannot be fixed in place stops the project there: report it, and leave the issues after it unbuilt.
-Running `/keel:pickup` on the project again resumes from the first issue still to build.
+Running `/keel:mode` on the project again resumes from the first issue still to build.
 
 ## Reply
 

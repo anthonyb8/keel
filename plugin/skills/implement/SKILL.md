@@ -1,6 +1,6 @@
 ---
 name: implement
-description: Build an audited issue end to end, layer by layer, following the repository's CLAUDE.md and its rules from the repo config, verifying as it goes and leaving the change uncommitted. Run only when the user invokes /keel:implement or /keel:pickup runs it.
+description: Build an audited issue end to end, layer by layer, following the repository's CLAUDE.md and its rules from the repo config, verifying as it goes and leaving the change uncommitted. Run only when the user invokes /keel:implement or /keel:mode runs it.
 disable-model-invocation: true
 argument-hint: "[ABC-123]"
 ---

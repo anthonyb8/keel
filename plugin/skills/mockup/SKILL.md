@@ -1,6 +1,6 @@
 ---
 name: mockup
-description: Mock up an issue's UI change as a private claude.ai Artifact in the repository's own look - every role, state and width the audit named - and stop until the user approves it, so the build has a design to follow. Use when asked to mock up, design or sketch a UI change before building it, or as the mockup step of /keel:pickup.
+description: Mock up an issue's UI change as a private claude.ai Artifact in the repository's own look - every role, state and width the audit named - and stop until the user approves it, so the build has a design to follow. Use when asked to mock up, design or sketch a UI change before building it, or as the mockup step of /keel:mode.
 argument-hint: "[ABC-123]"
 ---
 

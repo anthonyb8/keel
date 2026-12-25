@@ -20,7 +20,7 @@ Get an open pull request toward merge-ready: conflicts, review threads and CI, n
 ### Shipping
 
 5. Stop each `drive` wave with the fix ready and ask before each commit and push, unless a run's contract grants them, in which case `/keel:verify` the wave first and go on, as `land` mode always does under `/keel:babysit`'s contract **(stop)**.
-6. Never merge: landing the PR is `/keel:merge`, on the user's ask, except in `land` mode under `/keel:babysit merge`'s contract, which queues it with `keel queue` through the repo config's merge queue (`merge.queue`), or with none merges it once with `keel merge` and the method the repo config names for the base.
+6. Never merge: landing the PR is `/keel:ship merge`, on the user's ask, except in `land` mode under `/keel:babysit merge`'s contract, which queues it with `keel queue` through the repo config's merge queue (`merge.queue`), or with none merges it once with `keel merge` and the method the repo config names for the base.
 
 ## Reply
 

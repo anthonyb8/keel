@@ -13,9 +13,9 @@ Merging always needs the word: with no argument, or any other, the mode is `hold
 The user invoking `/keel:babysit merge` is their ask, as keel's Git rules say, for this branch's PR only: any number of commits and verified pushes, one ready PR, PR comments addressed to the repo config's review bot (`review.bot`), and either one `keel queue` at first and one more after each dequeue, when the repo config names a merge queue (`merge.queue`), or one `keel merge` with the method its `branches.merge` names for the base, when it names none, that method standing as the named method.
 `/keel:babysit hold` covers the same, less any queue entry or merge.
 Neither covers editing the PR body, a label, a reviewer, a force-push, a protected branch, or merging by any other way: anything that needs one is a critical stop.
-It runs the `babysit-pr` playbook, `${CLAUDE_PLUGIN_ROOT}/method/playbooks/babysit-pr.md`, in `land` mode, as the router describes, under the fixed contract beside this file for its mode, with no approval stop: `${CLAUDE_PLUGIN_ROOT}/skills/babysit/contract.md` for `merge`, `${CLAUDE_PLUGIN_ROOT}/skills/babysit/contract-hold.md` for `hold`.
+It runs the `babysit-pr` playbook, `${CLAUDE_PLUGIN_ROOT}/playbooks/babysit-pr.md`, in `land` mode, by the steps of `${CLAUDE_PLUGIN_ROOT}/skills/mode/SKILL.md`, read first if this session has not, under the fixed contract beside this file for its mode, with no approval stop: `${CLAUDE_PLUGIN_ROOT}/skills/babysit/contract.md` for `merge`, `${CLAUDE_PLUGIN_ROOT}/skills/babysit/contract-hold.md` for `hold`.
 The user hears from it once: when the PR has merged, or in `hold` mode is ready, or at a critical stop.
-It works in the tree it is invoked in, on the branch already there, as `/keel:pickup` leaves it: that branch is what it carries, so it takes no worktree of its own.
+It works in the tree it is invoked in, on the branch already there, as `/keel:mode` leaves it: that branch is what it carries, so it takes no worktree of its own.
 
 The reviewer and the queue are the repo config's, read once at the start with `keel config --json`:
 
@@ -116,7 +116,7 @@ When `merge.queue` is unset, the method is the one `keel config branches.merge.<
 1. `keel merge <method>`, never with `--admin` or `--auto`.
    Exit 0 `merged` goes to step 7; exit 0 `queued`, GitHub's own merge queue holding it, is watched with `keel pr wait <n>` as above until it merges.
 2. On exit 2, act on its `reason`:
-   - A check still pending: wait with `gh pr checks <n> --watch --fail-fast`, given a Bash timeout of 600000 ms, as `/keel:merge` does, then `keel merge` again; `keel pr wait --until ready` would return at once when `merge.admit` names only checks that already passed.
+   - A check still pending: wait with `gh pr checks <n> --watch --fail-fast`, given a Bash timeout of 600000 ms, as `/keel:ship merge` does, then `keel merge` again; `keel pr wait --until ready` would return at once when `merge.admit` names only checks that already passed.
    - No passing verdict at the PR's head: `/keel:verify`, then `keel merge` again.
    - The head moved while it was being checked: `keel merge` again.
    - A check that did not pass: back through step 4's 2, then `keel merge` again.

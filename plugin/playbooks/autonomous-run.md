@@ -6,7 +6,7 @@ Do a task unattended under a contract the user approved, ending with a draft PR 
 
 ### Understanding
 
-1. Draft the contract from the user's prompt with `${CLAUDE_PLUGIN_ROOT}/trust/contract.md`, then stop for their approval; this is the run's only stop **(stop)**.
+1. Draft the contract from the user's prompt with `${CLAUDE_PLUGIN_ROOT}/templates/contract.md`, then stop for their approval; this is the run's only stop **(stop)**.
 2. Start the run in a fresh tree with the approved contract: `EnterWorktree`, then `keel run start --contract <file>`.
 
 ### Building

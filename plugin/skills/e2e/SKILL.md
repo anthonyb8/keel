@@ -1,6 +1,6 @@
 ---
 name: e2e
-description: Turn an issue's acceptance checks into a committed end-to-end journey test, driven in a real browser against the tree's own stack, and see it pass and fail. Run only when the user invokes /keel:e2e or /keel:pickup runs it.
+description: Turn an issue's acceptance checks into a committed end-to-end journey test, driven in a real browser against the tree's own stack, and see it pass and fail. Run only when the user invokes /keel:e2e or /keel:mode runs it.
 disable-model-invocation: true
 argument-hint: "[ABC-123]"
 ---
