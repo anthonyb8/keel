@@ -3196,15 +3196,8 @@ eq "a session and its subagents get the rules you write in ~/.keel/you/CLAUDE.md
 ln -s "$YOU/CLAUDE.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 eq "but not twice, when your CLAUDE.md is a link to them" "" "$(phook yours SessionStart)"
 rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
-for line in '@~/.keel/you/CLAUDE.md' '- @~/.keel/you/CLAUDE.md' 'My rules: @~/.keel/you/CLAUDE.md'; do
-  echo "$line" >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
-  eq "or imports them, as \`$line\`" "" "$(phook yours SessionStart)"
-done
-for line in 'Never write `import @~/.keel/you/CLAUDE.md` here' $'```\n@~/.keel/you/CLAUDE.md\n```' '<!-- @~/.keel/you/CLAUDE.md -->' \
-  '@~/.keel/you/CLAUDE.md.old' 'see ~/.keel/you/CLAUDE.md'; do
-  echo "$line" >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
-  eq "but still gets them when it only holds \`${line//$'\n'/ }\`" "1" "$(phook yours SessionStart | added | grep -c HERON)"
-done
+echo 'Never write `import @~/.keel/you/CLAUDE.md` here' >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+eq "and still given when it only names the file" "1" "$(phook yours SessionStart | added | grep -c HERON)"
 rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 mv "$T/own-rules.md" "$YOU/CLAUDE.md"
 for h in rules context; do

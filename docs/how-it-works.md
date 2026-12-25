@@ -6,7 +6,7 @@ What each part does and where it draws the line.
 - **Mode.** `/keel:mode <task>` restates the goal, names the playbook it matched, or says none fits, and opens the todo list with that playbook's steps word for word, a skipped step staying on the list as `skip: <code>: <note>`, its code one of `not-applicable`, `already-done`, `user-said` or `blocked`.
   An issue, such as `ABC-123` or `#12`, runs the `issue` playbook, or `bug-fix` for a bug, and a project's name the `project` playbook.
   Nothing starts one but you, so keel sits beside other plugins.
-- **Every session** gets `rules/keel.md`, your own rules from `~/.keel/you/CLAUDE.md`, the repository's own, git-guard, and the Stop hook, with or without `/keel:mode`, which alone moves the work to a worktree.
+- **Every session** gets `rules/keel.md`, your own rules from `~/.keel/you/CLAUDE.md`, which you need not import, the repository's own, git-guard, and the Stop hook, with or without `/keel:mode`, which alone moves the work to a worktree.
 - **Trees.** `EnterWorktree`, `claude --worktree` and subagents with worktree isolation lease a tree from treehouse's pool when it is installed, else make a plain `git worktree` under `~/.local/state/keel/worktrees/`, on a named branch off the repository's base.
   keel holds pool trees as `keel:<branch>` and `keel:agent-<id>`, and never returns one held by anything else.
   A subagent's empty tree goes when it stops, and one with work in it stays; `keel sweep --apply` returns idle pool trees, except those listed in `~/.config/keel/keep`.

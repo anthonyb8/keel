@@ -245,14 +245,15 @@ hook_rules() {
 }
 
 # The user's own rules, once they have written some, unless their CLAUDE.md is
-# a link to the file or imports it, when Claude Code loads it already.
+# a link to the file, when Claude Code loads it already. One that imports the
+# file gives them twice: telling a real import from a mention of one takes
+# Claude Code's own Markdown parser, and a wrong guess would lose the rules.
 hook_yours() {
-  local event own="$HOME/.keel/you/CLAUDE.md" main="$CLAUDE_DIR/CLAUDE.md"
+  local event own="$HOME/.keel/you/CLAUDE.md"
   event=$(jq -r .hook_event_name)
   [[ -f "$own" ]] || return 0
   cmp -s "$own" "$TEMPLATES_DIR/you/CLAUDE.md" && return 0
-  [[ "$main" -ef "$own" ]] && return 0
-  python3 -I "$LIB_DIR/imports.py" "$main" "$own" && return 0
+  [[ "$CLAUDE_DIR/CLAUDE.md" -ef "$own" ]] && return 0
   jq -n --arg event "$event" --rawfile rules "$own" \
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: ("The user'"'"'s own rules, from ~/.keel/you/CLAUDE.md:\n\n" + $rules)}}'
 }
