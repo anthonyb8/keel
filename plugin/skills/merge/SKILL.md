@@ -48,7 +48,7 @@ When it settles the question, run `keel merge` again with the method the user ch
 ## 4. Report
 
 The PR URL, where it landed (`pr.target`), the method, and the merge commit, or that it is queued.
-Name anything the merge did besides land the commits, such as GitHub deleting the branch because `github.settings.deleteBranchOnMerge` is on, or the PR closing a Linear issue.
+Name anything the merge did besides land the commits, such as GitHub deleting the branch because `github.settings.deleteBranchOnMerge` is on, or the PR closing an issue.
 Then whatever the repository's rules say follows a merge, such as moving the other issues the PR shipped in the tracker.
 When a PR is paired with another, name the one still waiting.
 It needs its own ask: never merge it on the strength of this one.

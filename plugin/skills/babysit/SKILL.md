@@ -23,10 +23,9 @@ The reviewer and the queue are the repo config's, read once at the start with `k
   The review itself is asked for by the repo config's `after.pr` and `after.push`, which `keel ship` runs.
 - `review.limit`: a command, with `{pr}`, that asks the bot for its rate limit, such as `gh pr comment {pr} --body '@coderabbitai rate limit'`; unset, it never checks one.
 - `merge.queue`: the command `keel queue` posts to enter the queue, such as Mergify's `@mergifyio queue` comment; unset, `merge` mode lands with `keel merge`.
-- `merge.admit`: the checks the queue admits on, such as endoox/app's `Quick gate` and `Code / docs / Linear linkage`; unset, every check counts.
+- `merge.admit`: the checks the queue admits on; unset, every check counts.
 - `branches.merge`: the method each base takes, which `keel merge` uses when there is no queue.
 
-In endoox/app the review bot is CodeRabbit and the queue Mergify; they are this skill's examples, not facts it relies on.
 Read `~/.keel/you/VOICE.md` before writing a commit message, the PR body or a PR comment.
 
 ## 1. Start the run
@@ -82,7 +81,7 @@ Otherwise loop until the bot's latest review with a body, on HEAD, leaves no ope
 2. A failing check is classified as `babysit-pr` step 4 says.
    A real failure is fixed with a test that fails first, then committed, verified, checked against the rate limit and pushed as in step 3's 5, back through step 3's loop and this step.
    A run never reruns a check itself, so a flaky check before the first queue, or with no queue at all, is a critical stop naming it.
-   A check whose output asks for a label, such as endoox/app's `Migration safety scan` asking for `migration:destructive-approved`, is a critical stop naming the label.
+   A check whose output asks for a label is a critical stop naming the label.
    A red linkage or PR body check is a critical stop: this skill never edits the PR body.
 3. In `hold` mode, ready is the end: go to step 7, with no `keel queue` and no `keel merge`.
 

@@ -4,13 +4,13 @@ The router reads this index to match a task, then reads only the matched playboo
 
 | Playbook | Use when the task is |
 |---|---|
-| [issue](issue.md) | a Linear issue to build, such as "pick up ABC-123" or `/keel:pickup ABC-123`, unless it was filed from the `bug` template |
-| [project](project.md) | a Linear project whose issues to build in order on one branch, such as `/keel:pickup "Project name"` |
+| [issue](issue.md) | an issue to build, such as "pick up ABC-123" or `/keel:pickup ABC-123`, unless it was filed from the `bug` template |
+| [project](project.md) | a project whose issues to build in order on one branch, such as `/keel:pickup "Project name"` |
 | [bug-fix](bug-fix.md) | something broken to fix, reported in words, a stack trace or a failing check, with or without an issue, including `/keel:pickup ABC-123` on an issue filed from the `bug` template |
 | [investigation](investigation.md) | a question to answer about the code, its history or a choice between options, with nothing to change yet |
 | [babysit-pr](babysit-pr.md) | your own open pull request to get green or merge-ready, such as "get #123 green" or "answer the review on #123", or this branch's PR to carry through review to ready with `/keel:babysit`, or to merged with `/keel:babysit merge` |
 | [review-pr](review-pr.md) | someone else's pull request to review, such as "review #123" or `/keel:review 123` |
-| [pause](pause.md) | stopping mid-task so another session can resume, such as "pause here" or a treetop handoff request |
+| [pause](pause.md) | stopping mid-task so another session can resume, such as "pause here" or a handoff request |
 | [autonomous-run](autonomous-run.md) | work the user wants done unattended, such as "do this overnight" or "run this on your own and open a draft PR" |
 | [pickup](pickup.md) | resuming another session's work in this tree, such as "pick up where the last session stopped" |
 

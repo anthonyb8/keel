@@ -7,7 +7,7 @@ argument-hint: "[commit | push | pr] [skip-verify]"
 # Ship the current branch
 
 Running this skill is not itself an ask.
-Run it only for an ask the Git rules already accept: the user invoking `/keel:ship`, the user asking in their message ("commit this", "push it", "open the PR"), `/keel:pickup` on a Linear project, or a contract's grants.
+Run it only for an ask the Git rules already accept: the user invoking `/keel:ship`, the user asking in their message ("commit this", "push it", "open the PR"), `/keel:pickup` on a project, or a contract's grants.
 It covers exactly the steps that ask names, once each:
 
 | Invocation | Steps |
@@ -35,7 +35,7 @@ Stop on a failure and report it.
 
 ## 2. Commit
 
-Write the message to a file under the job's temp directory: a headline prefixed with the issue ID from the branch name where the project uses one, or with the issue being built in a project build, then a body of two or three sentences on why, in VOICE.md's style, with no co-author or agent attribution line.
+Write the message to a file under the job's temp directory: a headline prefixed with the issue ID from the branch name where the project uses one, or with the issue being built in a project build, then a body of two or three sentences on why, in VOICE.md's style.
 Then `keel ship commit --files <every file this work touched> --message <file>`, naming each file, never a directory.
 For `/keel:ship push` or `/keel:ship pr`, give the same `--files` and `--message` to that call instead, as step 3 says; with nothing left to commit, call it without them.
 

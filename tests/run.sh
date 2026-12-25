@@ -3659,6 +3659,8 @@ eq "no file Claude reads names an installed keel's commands, agents or paths" ""
 eq "every keel file a plugin file points at is there" "" \
   "$(cd "$P" && grep -rhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' --include='*.md' --include='*.json' . |
     sed -e 's/^[^}]*}.//' -e 's/\.$//' | sort -u | while read -r f; do [[ -e "$f" ]] || echo "$f"; done)"
+eq "and nothing of its author's own setup" "" \
+  "$(cd "$P" && grep -rniE 'endoox|treetop|co-author|a linear (issue|project)' --include='*.md' .)"
 make_origin "$T/remotes/plugged/app"
 make_clone "$T/remotes/plugged/app" "$T/work/plugged/app"
 PR="$T/work/plugged/app"
@@ -3670,7 +3672,7 @@ phook() { # phook <hook> <event> [jq object to add] -> what the plugin's hook pr
 }
 added() { jq -r .hookSpecificOutput.additionalContext; }
 eq "a session gets the rules, with the plugin's command names" "1" \
-  "$(phook rules SessionStart | added | grep -c 'my invoking `/keel:ship`')"
+  "$(phook rules SessionStart | added | grep -c '^- Write an issue with `/keel:spec`')"
 eq "and the router, pointing at the plugin's own playbooks" "$P/method/playbooks/" \
   "$(phook context SessionStart | added | sed -n 's/^Playbooks live in `\([^`]*\)`.*/\1/p')"
 for h in rules context; do
@@ -3687,10 +3689,37 @@ eq "keel update points at /plugin" "keel: the plugin is updated through /plugin,
 # bin/ can supply keel.
 printf 'goal: plugged\ndone: test -f plugged && keel version | grep -q plugin\n' >"$T/plugged.md"
 (cd "$PR" && "$PK" run start --playbook issue --goal plugged --contract "$T/plugged.md" >/dev/null && touch plugged)
-(PATH="${PATH//"$HOME/.local/bin:"/}" && phook stop Stop >/dev/null)
+PATH="${PATH//"$HOME/.local/bin:"/}" phook stop Stop >/dev/null
 eq "a contract's done check finds the plugin's keel, with none installed" "true" \
   "$("$PK" status --json "$PR" | jq '.[0].done_check.passed')"
 (cd "$PR" && rm plugged && "$PK" run stop stopped >/dev/null)
+issues_in() { phook context SessionStart | added | grep -o "issues are [a-zA-Z ]*"; }
+eq "a repository with no Linear team is told its issues are on GitHub" "issues are on GitHub" "$(issues_in)"
+printf 'match = ["*plugged/app*"]\n[linear]\nteam = "PLG"\nkey = "PLUGGED_KEY"\n' >"$HOME/.keel/you/repos/0-plugged.toml"
+eq "and one with a team, that they are in Linear" "issues are in Linear" "$(issues_in)"
+echo 'match = "not a list"' >"$HOME/.keel/you/repos/0-plugged.toml"
+eq "while a broken config claims neither" "" "$(issues_in)"
+rm "$HOME/.keel/you/repos/0-plugged.toml"
+# Most machines have no treehouse: reviews get a plain worktree, and a stopping
+# subagent, which would hand a pool tree back, has none to look for.
+bare_path=$(tr : '\n' <<<"$PATH" | while read -r d; do [[ -x "$d/treehouse" ]] || echo "$d"; done | paste -sd:)
+bare() { PATH="$bare_path" "$@"; }
+refute "treehouse is off the path for these" bare command -v treehouse
+check "a verifier stopping records its verdict and exits cleanly" bare phook subagent-stop SubagentStop \
+  '{"agent_type":"keel:verifier","agent_id":"p2","last_assistant_message":"VERDICT: pass"}'
+PH=$(git -C "$T/remotes/plugged/app" commit-tree "$(git -C "$PR" rev-parse 'HEAD^{tree}')" -p "$(git -C "$PR" rev-parse HEAD)" -m "a PR")
+git -C "$T/remotes/plugged/app" update-ref refs/pull/7/head "$PH"
+cat >"$T/stubs/gh" <<STUB
+#!/usr/bin/env bash
+echo '{"number": 7, "isCrossRepository": false, "headRefOid": "$PH"}'
+STUB
+chmod +x "$T/stubs/gh"
+review_7() { cd "$PR" && "$PK" review tree 7 2>/dev/null; }
+RT=$(bare review_7)
+eq "keel review tree makes a worktree on the PR's head, outside the checkout" "$PH|" \
+  "$(git -C "$RT" rev-parse HEAD)|$(git -C "$PR" status --porcelain)"
+eq "and reuses it the next time" "$RT" "$(bare review_7)"
+rm "$T/stubs/gh"
 unset CLAUDE_CONFIG_DIR
 eq "beside an installed keel its hooks do nothing" "" \
   "$(phook rules SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"

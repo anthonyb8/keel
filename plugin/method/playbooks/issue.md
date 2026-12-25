@@ -1,6 +1,6 @@
 # issue
 
-Carry a Linear issue from audit to a change ready to ship, stopping for the user's answers to the audit, for approval of the mockup when it changes UI, and again before `/keel:ship`.
+Carry an issue from audit to a change ready to ship, stopping for the user's answers to the audit, for approval of the mockup when it changes UI, and again before `/keel:ship`.
 Each step runs its skill by reading `${CLAUDE_PLUGIN_ROOT}/skills/<name>/SKILL.md` and following it in place.
 When the conversation already holds a step's output for this issue, start after it.
 

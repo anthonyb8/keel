@@ -242,6 +242,13 @@ hook_context() {
   if [[ -n "$PLUGIN" ]]; then
     context=${context//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}
     context+=$'\n\n'"Where a keel file says \${CLAUDE_PLUGIN_ROOT}, it means $KEEL_ROOT; write that path out, since the variable is not set in Bash. The skill /keel:<name> is $KEEL_ROOT/skills/<name>/SKILL.md."
+    if [[ "$event" == SessionStart ]]; then
+      if (linear_target "$cwd") >/dev/null 2>&1; then
+        context+=$'\n'"This repository's issues are in Linear."
+      elif config_get linear.team "$cwd" >/dev/null 2>&1; then # not when a broken config leaves it unknown
+        context+=$'\n'"This repository's issues are on GitHub, since no repo config sets up Linear for it."
+      fi
+    fi
     [[ -d "$HOME/.keel/you" ]] ||
       context+=$'\n'"~/.keel/you does not exist yet: when a step needs the user's voice, opinions or a repo config, offer to make it with \`keel init\`."
   fi
@@ -331,6 +338,7 @@ hook_worktree_create() {
 # the path is not a pool tree.
 pool_entry() {
   local top
+  command -v treehouse >/dev/null || return 0
   top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
   (cd "$top" && treehouse status --json 2>/dev/null) | jq -c --arg p "$top" '.[] | select(.path == $p)'
 }
@@ -2865,8 +2873,16 @@ review_tree() { # review_tree <PR number>
     exit 2
   fi
 
-  path=$( (cd "$top" && treehouse status --json) |
-    jq -r --arg h "keel:review-$n" '[.[] | select(.status == "leased" and .lease_holder == $h)][0].path // empty')
+  if ! command -v treehouse >/dev/null; then
+    # Without treehouse the review gets a plain worktree of its own, kept
+    # under keel's state so it never shows in the user's checkout.
+    path="$STATE_DIR/review/$(tree_key "$top")-$n"
+    [[ -e "$path/.git" ]] || git -C "$top" worktree add --quiet --detach "$path" HEAD >&2 ||
+      die "could not make a worktree at $path"
+  else
+    path=$( (cd "$top" && treehouse status --json) |
+      jq -r --arg h "keel:review-$n" '[.[] | select(.status == "leased" and .lease_holder == $h)][0].path // empty')
+  fi
   if [[ -z "$path" ]]; then
     base=$(config_get branches.base "$top") || exit 1
     local args=(get --lease --lease-holder "keel:review-$n")

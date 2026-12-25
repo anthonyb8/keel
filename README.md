@@ -2,11 +2,30 @@
 
 The setup every Claude session runs in: enforced rails, one front door that picks a playbook for the task, and a trust layer that lets an agent be left alone with a task and trusted with what it brings back.
 
+## Install the plugin
+
+```
+/plugin marketplace add anthonyb8/keel
+/plugin install keel@keel
+```
+
+It needs `git`, `gh`, `jq` and Python 3.11 or newer.
+You get keel's skills, agents, playbooks, git-guard and Stop hook, with commands such as `/keel:ship` and `/keel:pickup`.
+Issues come from Linear when a repo config names a team, else from GitHub or your own description.
+
+`plugin/` is generated from the rest of this repository, with its rules from `rules/plugin.md`: after changing anything it is built from, run `python3 -I rails/lib/build-plugin.py` and commit the result, or `tests/run.sh` fails.
+
+## The full setup
+
+The rest of this page is the whole of keel as its author runs it, whose commands are named `/keel-ship` rather than `/keel:ship`.
+It adds what a plugin cannot hold: pool trees from treehouse, permission lists, stats, evals and `/keel-reflect`.
+Beside it the plugin's hooks do nothing, so the two never both act on a session.
+
 keel was built beside [harness](https://github.com/anthonyb8/harness) and replaces it through `install.sh --global`, one reversible step at a time; [docs/switch.md](docs/switch.md).
 Until a machine takes step 1, keel never writes a harness path: a keel session runs through `keel claude`, on its own config dir, and a plain `claude` stays exactly as it was.
 After it, `~/.claude` is keel's config dir and a plain `claude` runs on keel.
 
-## Install
+### Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/anthonyb8/keel/main/bootstrap.sh | bash
@@ -37,19 +56,6 @@ keel's rules in `rules/keel.md` import your `CLAUDE.md`, and keel's settings are
 `rails/shell/keel.zsh` defines `th`, `thr`, `tt` and `ttr` on keel; source it only at the switch's step 3, since harness's shell defines the same names.
 
 Requires `claude`, `treehouse`, `jq` and `git`.
-
-### As a plugin
-
-```
-/plugin marketplace add anthonyb8/keel
-/plugin install keel@keel
-```
-
-The plugin is keel's skills, agents, playbooks, rules, git-guard and Stop hook, with commands named `/keel:ship` in place of `/keel-ship`, and `/keel` as `/keel:route`.
-It leaves out what needs an install: treehouse's pool trees, the permission lists, stats, evals and `/keel-reflect`.
-Beside an installed keel its hooks do nothing, so the two never both act on a session.
-
-`plugin/` is generated: after changing anything it is built from, run `python3 -I rails/lib/build-plugin.py` and commit the result, or `tests/run.sh` fails.
 
 Before the switch, `keel claude` runs `claude` with `CLAUDE_CONFIG_DIR=~/.keel/claude`.
 Its login, transcripts, memory, plugins and background jobs live there, apart from harness's.

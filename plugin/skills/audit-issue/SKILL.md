@@ -1,6 +1,6 @@
 ---
 name: audit-issue
-description: Audit a Linear issue against the codebase before any code is written - map what it touches, challenge its approach, and raise its open decisions as questions with options and a recommendation. Use when asked to audit, scope, refine or check an issue like ABC-123, or as the first step of /keel:pickup.
+description: Audit an issue against the codebase before any code is written - map what it touches, challenge its approach, and raise its open decisions as questions with options and a recommendation. Use when asked to audit, scope, refine or check an issue like ABC-123, or as the first step of /keel:pickup.
 argument-hint: "ABC-123"
 ---
 

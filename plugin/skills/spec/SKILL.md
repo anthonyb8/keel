@@ -1,12 +1,12 @@
 ---
 name: spec
-description: Write a Linear issue, or a Linear Project and its issues for a larger build, from the keel templates. Use when asked to create, write, draft or file an issue, ticket or spec, or to break a build down into issues.
+description: Write an issue, or a project and its issues for a larger build, from the keel templates. Use when asked to create, write, draft or file an issue, ticket or spec, or to break a build down into issues.
 argument-hint: "<what needs doing>"
 ---
 
 # Write a ticket
 
-The output is a Linear issue, or a Project with its issues, that someone can build from without re-deciding anything.
+The output is an issue, or a Project with its issues, that someone can build from without re-deciding anything.
 Nothing is created until the user says yes to the draft.
 
 ## 1. Find the team and the base
@@ -37,7 +37,7 @@ A bug issue keeps to what is observed: its Hypotheses are marked open or ruled o
 - Judge UI against backend work from the code, never from labels; the `repo` paths, such as `repo.schema` or `repo.services`, say where the layers live.
   With none set, take them from the repository's `CLAUDE.md` or README, and say where you looked.
 - Before writing up UI, check whether the named surface already has a component doing the job.
-- Search the team's open Linear issues for the same work with `keel linear search <words>`, and link or stop on a duplicate.
+- Search the team's open issues for the same work with `keel linear search <words>`, and link or stop on a duplicate.
 - Ask the user only what the code cannot answer, usually the Outcome, what is Out, and the open decisions.
   Keep it to a few questions, each answerable in a word.
 
@@ -50,7 +50,7 @@ A bug issue keeps to what is observed: its Hypotheses are marked open or ruled o
 ## 6. Show the draft
 
 Put the full draft in chat and ask whether to create it.
-A Linear issue is visible to the whole team, so create only on an explicit yes, and apply any edits first.
+An issue is visible to the whole team, so create only on an explicit yes, and apply any edits first.
 
 ## 7. Create it
 

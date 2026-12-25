@@ -7,7 +7,7 @@ Each step runs its part of `/keel:review` by reading `${CLAUDE_PLUGIN_ROOT}/skil
 
 ### Understanding
 
-1. Load the PR with `gh pr view` and `gh pr diff`, its linked Linear issue, the repository's `CLAUDE.md` and rules, and `keel config --json`, saying so when no issue is linked.
+1. Load the PR with `gh pr view` and `gh pr diff`, its linked issue, the repository's `CLAUDE.md` and rules, and `keel config --json`, saying so when no issue is linked.
 2. Open its head with `keel review tree <n>` and `EnterWorktree path=<path>`, or review a fork's PR from the diff alone, saying so.
 3. Check the diff against the issue's Acceptance and Scope: what it misses, and what it does beyond them.
 
