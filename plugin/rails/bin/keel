@@ -1,0 +1,3159 @@
+#!/usr/bin/env bash
+# keel: the front door to sessions that run on keel's rules and rails.
+#
+#   keel claude [args]        run claude on keel's config dir, ~/.keel/claude; once install.sh
+#                             --global's step 1 has made that ~/.claude, a plain claude
+#   keel init                 make ~/.keel/you, the user's own rules, voice, opinions and
+#                             settings, from templates/you; a file already there is kept
+#   keel version              print the version sessions run, or the checkout's path under keel use
+#   keel update [version]     download a release (default: the newest) into ~/.keel/versions and
+#                             switch to it; the newest 5 are kept
+#   keel rollback             switch back to the version in use before the last switch
+#   keel use <path|version>   switch to a checkout, such as ~/keel to develop keel, or a release
+#   keel base [dir]           print the base branch of the repository at dir (default: the current
+#                             one): its repo config's branches.base, else the default branch
+#   keel protected [dir]      print the branches no session may move: the base, the default
+#                             branch and the repo config's branches.protected
+#   keel config [key] [--json] [--sources] [dir]
+#                             how keel works in the repository at dir (default: the current one): the
+#                             first ~/.keel/you/repos/*.toml whose `match` globs its origin, over keel's
+#                             defaults; a dotted key such as e2e.run prints one value, --sources names
+#                             where each came from; docs/config.md
+#   keel config check [file]  check a config file, else the one this repository matches, against this
+#                             tree: unknown keys, wrong types, missing paths and package.json scripts
+#   keel provision [dir]      prepare a fresh worktree: archive any run the tree's last lease left,
+#                             then the repo config's provision.run, else npm ci when the tree has a
+#                             package-lock.json
+#   keel sweep [--apply]      return idle keel-leased trees in this repo's pool that hold no work,
+#                             and release the stacks of trees already returned
+#   keel linear <verb> ...    Linear for this repository's workspace, over its API:
+#                               team                      the team key
+#                               get <ID>                  the issue, its relations and comments, as JSON
+#                               search <text>             the team's open issues whose title has the text
+#                               create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]... [<fields>]
+#                               update <ID> [--state <name>] [--body <file>] [<fields>]
+#                               update <ID> --state <name> --only-from <state,...>
+#                               <fields> are --assignee <me|name|email|none>, --parent <ID> and
+#                               --priority <urgent|high|medium|low|none>
+#                               comment <ID> --body <file>
+#                               relate <A> blocks <B>
+#                               project create|get|order|update <name or code, such as P-ANB-12> [--summary <s>] [--body <file>]
+#   keel template [name]      print keel's feature, bug or project template; no name lists them
+#   keel run start --playbook <name> --goal <text> [--steps <file>] [--replace]
+#                             start a run in this tree, recorded under ~/.local/state/keel/runs, with
+#                             the playbook's numbered steps unless --steps names a file of them
+#   keel run step <n> doing|done|skip <code> [note] [--next]
+#                             move a step on; a skip's code is not-applicable, already-done, user-said or
+#                             blocked; --next after done or skip also starts step n+1
+#   keel run pause            pause the run; a resume note on stdin goes into its folder
+#   keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]
+#                             log a decision to the run's decisions.tsv
+#   keel run issue add <ID>   list an issue the run works on, once; a run also lists its branch's
+#                             issue and the issue a `keel ship` commit headline starts with
+#   keel run stop done|stopped|failed [--note <text>] [--tree <path>]
+#                             end the run and archive it
+#   keel status --json [path] every run not yet archived, or the one for path; docs/status.md
+#   keel stats [--json] [--since YYYY-MM-DD] [--repo name]
+#                             which skills run most, take longest and get rerun, and on which model; docs/stats.md
+#   keel dash [--since YYYY-MM-DD] [--repo name]
+#                             write keel stats as one page under ~/.local/state/keel and open it
+#   keel verdict [--json]     the last keel-verifier's verdict for this tree; passes only on a pass at HEAD
+#   keel verify-brief         what a verifier starts from: base, commits, diff stat, and the done
+#                             check's and the repo config's checks.fast and checks.select results,
+#                             cached by the code they ran on, and checks.gate named
+#   keel issue begin [ID]     issue steps 1 and 2: the ID, else the branch's, its state and open
+#                             blockers, and go (exit 0), or stop or ask (exit 2) with why
+#   keel ship commit --files <path>... --message <file>
+#   keel ship push|pr [--files <path>... --message <file>] [--skip-verify <reason>] [--title <text> --body <file>]
+#                             /keel:ship's fixed steps: commit the named files, then the verdict gate,
+#                             the push and the PR, each through git-guard, then the repo config's
+#                             after.push or after.pr; else exit 2 and why
+#   keel merge <squash|commit> [n]
+#                             merge PR n, else the current branch's, with that method once it is
+#                             ready and GitHub and the repo config's branches.merge allow it; in a
+#                             contracted run only under the merge grant and verified at its head;
+#                             else exit 2 and why
+#   keel queue [n]            add PR n, else the current branch's, to the merge queue the repo
+#                             config's merge.queue names, once it is open, ready, into the base and
+#                             verified at its head, which local HEAD must be; else exit 2 and why
+#   keel pr wait [n] [--for <duration>] [--every <duration>] [--until <merged|ready>]
+#                             wait on PR n, else the current branch's, looking every --every (default
+#                             60s) for up to --for (default 8m, at most the done check's 10m): exit 0
+#                             once GitHub says merged; 1 at once when it closes unmerged or the
+#                             queue (merge.queue_kind, mergify by default) says it left the queue
+#                             since the last ask to queue it, with the queue's reason; 2 with no PR or
+#                             a queue kind keel cannot read; 3 when the time runs out, with what the
+#                             queue last said; --for 0 looks once, as a contract's done check.
+#                             --until ready exits 0 once the PR is open, not a draft and its checks
+#                             passed (those merge.admit names, else all), and 1 at once on a failed one
+#   keel pr threads [n]       PR n's, else the current branch's, unresolved review threads that are
+#                             not outdated, and each reviewer's latest review with a body, as JSON
+#   keel review tree <n>      lease a pool tree held as keel:review-<n>, detached on PR n's head, and
+#                             print its path; a tree already holding it moves to the PR's current head;
+#                             a PR from a fork exits 2
+#   keel review post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>
+#                             post one review on PR n at that head, with the inline comments in the
+#                             JSON file; never an approval; else exit 2 and why
+#   keel reflect triage [session] < findings.json
+#                             /keel-reflect's twice rule and level order: accepted, held and rejected
+#   keel eval <playbook> [--variant <keel checkout>] [-n <runs>]
+#                             blind evals of a playbook, installed keel against a variant; learning/eval.sh
+#   keel stack up [args]      start this tree's stack detached through the repo config's stack.run,
+#                             wait until stack.url serves, print it and stack.sign_in; args are added
+#                             to stack.run, and stack.reset too on the tree's first up, after a
+#                             branch switch, or once a stack.reset_when path has changed
+#   keel stack down           stop it
+#   keel stack release        free what the stack keeps after down, such as its database
+#   keel stack status         print its URL when it is running, fail when it is not
+#   keel e2e [-e NAME=VALUE]... [spec]
+#                             with the repo config's e2e.run, run it from the tree's top with {spec}
+#                             filled in and the NAME=VALUE pairs in its environment
+#   keel e2e [-e NAME=VALUE]... [command...]
+#                             without e2e.run, run command (default: npx playwright test) in the
+#                             Playwright image, on no network but this tree's stack ports, relayed in
+#                             through Unix sockets
+#   keel hook <name>          Claude Code hook entry point, event JSON on stdin:
+#                               context          SessionStart (the router and the repository's rules)
+#                                                and SubagentStart (its rules only)
+#                               rules            the same two events, in the plugin only: keel's rules
+#                               worktree-create  WorktreeCreate
+#                               worktree-remove  WorktreeRemove
+#                               subagent-stop    SubagentStop
+#                               handback         PostToolUse on SubagentHandback: a verifier's verdict
+#                               git-guard        PreToolUse on Bash
+#                               stop             Stop: holds a contracted run's turn until its done check passes
+#   keel help                 print this help
+#
+# What keel knows of a repository, such as its base, its checks and its stack,
+# comes from its repo config in ~/.keel/you/repos; docs/config.md.
+# shellcheck disable=SC2016 # keel linear's GraphQL documents hold literal $variables
+set -euo pipefail
+
+# Until the switch, the config dir is set by `keel claude` and nowhere else:
+# Claude Code ignores CLAUDE_CONFIG_DIR in project and local settings, and
+# setting it in the shell would move every plain `claude` off harness too.
+# Once install.sh --global's step 1 has linked ~/.claude to ~/.keel/claude,
+# `keel claude` sets nothing and is a plain `claude`, on ~/.claude.json like
+# any other session, so the two never keep separate copies of that file.
+#
+# Trees keel leases are held as keel:<branch> and keel:agent-<id>, never
+# harness's claude:, so neither system's sweep or stop hook can return a tree
+# the other holds.
+
+LIB_DIR="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/lib"
+KEEL_ROOT="$(dirname "$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")")"
+METHOD_DIR="$KEEL_ROOT/method"
+TEMPLATES_DIR="$KEEL_ROOT/templates"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+KEEP_FILE="${KEEL_KEEP:-$HOME/.config/keel/keep}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/keel"
+# Releases come from this repository on GitHub; KEEL_REPO, KEEL_GITHUB and
+# KEEL_API point keel at a fork or a mirror.
+KEEL_REPO="${KEEL_REPO:-anthonyb8/keel}"
+KEEL_GITHUB="${KEEL_GITHUB:-https://github.com}"
+KEEL_API="${KEEL_API:-https://api.github.com}"
+VERSIONS_DIR="$HOME/.keel/versions"
+VERSIONS_KEPT=5
+RUNS_DIR="$STATE_DIR/runs"
+STALE_FILE="$STATE_DIR/stale"
+VERDICTS_DIR="$STATE_DIR/verdicts"
+REPOS_DIR="$HOME/.keel/you/repos"
+# Set in the copy lib/build-plugin.py makes for Claude Code's plugin cache.
+# There keel is on the Bash tool's PATH alone, so a contract's done check,
+# which the Stop hook runs, would not find it.
+PLUGIN=""
+# shellcheck disable=SC2088 # shown to Claude, never opened
+KEEL_RULES="~/.keel/claude/CLAUDE.md"
+if [[ -f "$KEEL_ROOT/.claude-plugin/plugin.json" ]]; then
+  PLUGIN=1
+  KEEL_RULES="keel's rules"
+  export PATH="$KEEL_ROOT/bin:$PATH"
+fi
+
+die() {
+  echo "keel: $*" >&2
+  EVENT_REASON="$*"
+  exit 1
+}
+
+usage() {
+  awk 'NR>1 && /^# shellcheck/ {next} NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"
+}
+
+# config_get <key> <dir>: one value from the repo config of the repository at
+# dir, as `keel config` prints it: a list one item per line, nothing when it is
+# unset, or with --json as JSON, null when it is unset. It fails, with
+# config.py's message, when any config file is broken, so callers stop rather
+# than read an error as an unset value. Both arguments are always passed, since
+# a lone argument could be read as either.
+config_get() { # config_get <key> <dir> [--json]
+  python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" "$1" "$2" "${@:3}"
+}
+
+# Runs provision.run from the tree's top. keel's own default, npm ci, is
+# skipped while the lockfile and Node are unchanged, so a reused pool tree does
+# not reinstall; a command the config names always runs.
+provision() {
+  local dir="$1" top run
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || top="$dir"
+  run=$(python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" provision.run --json --sources "$dir") || return 1
+  case "$(jq -r '.sources["provision.run"] // "unset"' <<<"$run")" in
+  unset) ;;
+  default) npm_ci "$top" ;;
+  *) (cd "$top" && bash -c "$(jq -r .value <<<"$run")") ;;
+  esac
+}
+
+# A reused pool tree keeps its node_modules, so npm ci runs only when the
+# lockfile or Node has changed since the install that wrote the stamp. The
+# stamp keeps harness's name, so a tree either one provisioned is not
+# reinstalled by the other.
+npm_ci() {
+  local dir="$1" stamp want
+  stamp="$dir/node_modules/.harness-provisioned"
+  want="$(node --version) $(sha256sum "$dir/package-lock.json" | cut -d' ' -f1)"
+  [[ "$(cat "$stamp" 2>/dev/null)" == "$want" ]] && return 0
+  (cd "$dir" && npm ci) && echo "$want" >"$stamp"
+}
+
+# Injects keel's router into every main session, and the repository's rules
+# into every session and subagent: the file its repo config's `rules` names,
+# headed with the config file, and a few facts from the config. Runs for
+# SessionStart, which fires on startup, resume, /clear and after compaction,
+# and for SubagentStart, because a subagent gets no SessionStart of its own and
+# would otherwise work without the rules its parent was given. A subagent gets
+# no router: it carries out one step of its parent's playbook, so it is told to
+# follow its brief. A broken config never stops a session: it starts told why
+# it has no rules.
+#
+# In the plugin it also says where keel's files are, since Claude Code fills in
+# ${CLAUDE_PLUGIN_ROOT} only in a skill or agent it loads itself, and playbooks
+# are read by path.
+hook_context() {
+  local input event cwd config file rules context=""
+  input=$(cat)
+  event=$(jq -r .hook_event_name <<<"$input")
+  cwd=$(jq -r .cwd <<<"$input")
+  if [[ "$event" == SubagentStart ]]; then
+    context="You are a delegate in a keel session: follow your brief and the playbook step it names, and do not route the task or open a playbook of your own."
+  else
+    context=$(cat "$METHOD_DIR/router.md")
+  fi
+  if [[ -n "$PLUGIN" ]]; then
+    context=${context//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}
+    context+=$'\n\n'"Where a keel file says \${CLAUDE_PLUGIN_ROOT}, it means $KEEL_ROOT; write that path out, since the variable is not set in Bash. The skill /keel:<name> is $KEEL_ROOT/skills/<name>/SKILL.md."
+    [[ -d "$HOME/.keel/you" ]] ||
+      context+=$'\n'"~/.keel/you does not exist yet: when a step needs the user's voice, opinions or a repo config, offer to make it with \`keel init\`."
+  fi
+  # Run from cwd with no key, so no argument can be taken for a key.
+  if ! config=$(cd "$cwd" 2>&1 && python3 -I "$LIB_DIR/config.py" "$REPOS_DIR" --json --sources 2>&1); then
+    context+=$'\n\n'"keel cannot read the repo config in ~/.keel/you/repos, so this session has no repository rules and keel's commands here fail until it is fixed: ${config//keel: /}"
+  elif file=$(jq -r '.sources.match // empty' <<<"$config") && [[ -n "$file" ]]; then
+    rules=$(jq -r '.value.rules // empty' <<<"$config")
+    if [[ -n "$rules" && -f "$REPOS_DIR/$rules" ]]; then
+      context+=$'\n\n'"Rules for this repository, from ~/.keel/you/repos/$rules, which its repo config $file names. They hold alongside $KEEL_RULES and win where the two disagree."$'\n\n'"$(cat "$REPOS_DIR/$rules")"
+    elif [[ -n "$rules" ]]; then
+      context+=$'\n\n'"This repository's config, $file, names the rules file $rules, which ~/.keel/you/repos does not have, so this session has no repository rules."
+    fi
+    context+=$'\n\n'"Facts from $file, as \`keel config\` prints them:"$'\n'"$(jq -r '.value | [
+        (.branches.base // empty | "- base: \(.)"),
+        (.branches.protected // empty | "- protected branches: \(join(", "))"),
+        (.checks.fast // empty | "- checks.fast: \(.)"),
+        (.stack.sign_in // empty | "- stack.sign_in: \(.)"),
+        (.e2e.run // empty | "- e2e.run: \(.)"),
+        (.repo // {} | to_entries[] | select(.key != "roles" and .key != "skills") | "- repo.\(.key): \(.value)")
+      ] | join("\n")' <<<"$config")"
+  fi
+  jq -n --arg event "$event" --arg context "$context" \
+    '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
+}
+
+# The plugin's rules, which an installed keel has as its CLAUDE.md: a plugin's
+# CLAUDE.md is never loaded. A hook of its own, since the context one hook adds
+# is cut at 10,000 characters and the router and a repository's rules need theirs.
+hook_rules() {
+  local event rules
+  event=$(jq -r .hook_event_name)
+  rules=$(cat "$KEEL_ROOT/rules/keel.md")
+  jq -n --arg event "$event" --arg context "${rules//'${CLAUDE_PLUGIN_ROOT}'/$KEEL_ROOT}" \
+    '{hookSpecificOutput: {hookEventName: $event, additionalContext: $context}}'
+}
+
+# Whether an installed keel's hooks are in the user's settings. The plugin's
+# then do nothing, or every rule, done check and verdict would come twice.
+installed_keel() {
+  jq -e '[.hooks[]?[]?.hooks[]?.command // empty] | any(contains(".local/bin/keel\" hook"))' \
+    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" >/dev/null 2>&1
+}
+
+# Whether a hook's agent_type is keel's verifier, which the plugin names keel:verifier.
+is_verifier() { [[ "$1" == keel-verifier || "$1" == keel:verifier ]]; }
+
+# Replaces Claude Code's own `git worktree add` for EnterWorktree, `claude
+# --worktree` and subagents with worktree isolation, so all of them get a
+# provisioned pool tree on a named branch instead of a bare checkout. stdout
+# carries the path and nothing else; everything treehouse says goes to stderr.
+hook_worktree_create() {
+  local input name cwd base path
+  input=$(cat)
+  name=$(jq -r .name <<<"$input")
+  cwd=$(jq -r .cwd <<<"$input")
+  [[ -n "$name" && "$name" != null ]] || die "WorktreeCreate gave no name"
+  # A branch that already has a worktree is that worktree: asking for the same
+  # name again resumes it rather than leasing a second tree git would refuse.
+  path=$(git -C "$cwd" worktree list --porcelain |
+    awk -v ref="branch refs/heads/$name" '/^worktree /{p=substr($0,10)} $0==ref{print p; exit}')
+  if [[ -n "$path" ]]; then
+    echo "$path"
+    return
+  fi
+
+  base=$(config_get branches.base "$cwd") || exit 1
+  local args=(get --lease --lease-holder "keel:$name")
+  [[ -n "$base" ]] && args+=(--base "$base")
+
+  # -b refuses a branch that already exists, so an existing branch with no
+  # worktree is leased detached and switched to. A failed switch returns the
+  # lease, or the tree stays held by nothing.
+  if git -C "$cwd" rev-parse --verify --quiet "refs/heads/$name" >/dev/null; then
+    path=$(cd "$cwd" && treehouse "${args[@]}") || die "lease failed (pool exhausted? treehouse status)"
+    if ! git -C "$path" switch --quiet "$name" >&2; then
+      treehouse return "$path" >&2 || true
+      die "could not switch the leased tree to $name"
+    fi
+  else
+    path=$(cd "$cwd" && treehouse "${args[@]}" --branch "$name") || die "lease failed (pool exhausted? treehouse status)"
+  fi
+  echo "$path"
+}
+
+# Prints the treehouse status entry for the pool tree at $1, or nothing when
+# the path is not a pool tree.
+pool_entry() {
+  local top
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  (cd "$top" && treehouse status --json 2>/dev/null) | jq -c --arg p "$top" '.[] | select(.path == $p)'
+}
+
+# Returns the pool tree at $1 when it holds nothing worth keeping: no
+# uncommitted change and no commit that is not already on a remote. A tree
+# with work in it stays leased so the work can be reviewed. The agent-* branch
+# of a returned tree is deleted, since by then it points at nothing new.
+release_if_empty() {
+  local path="$1" branch held
+  if held=$(run_holding "$path"); then
+    echo "kept $path: run $held" >&2
+    return 1
+  fi
+  if [[ -n "$(git -C "$path" status --porcelain)" ]]; then
+    echo "kept $path: uncommitted changes" >&2
+    return 1
+  fi
+  if [[ -z "$(git -C "$path" for-each-ref --contains HEAD --count=1 refs/remotes)" ]]; then
+    echo "kept $path: commits not on any remote" >&2
+    return 1
+  fi
+  branch=$(git -C "$path" rev-parse --abbrev-ref HEAD)
+  stack_down "$path" >&2
+  stack_release "$path"
+  treehouse return "$path" >&2
+  if [[ "$branch" == agent-* ]]; then
+    git -C "$path" branch -D --quiet "$branch" >&2 || true
+  fi
+  echo "returned $path" >&2
+}
+
+# Claude Code does not fire WorktreeRemove for subagent trees, so the tree is
+# released when the subagent stops. Only a tree leased for this very subagent
+# is touched: a subagent without isolation runs in its parent's tree, which
+# must never be returned from under the parent.
+hook_subagent_stop() {
+  local input agent_id cwd entry
+  input=$(cat)
+  agent_id=$(jq -r '.agent_id // ""' <<<"$input")
+  cwd=$(jq -r .cwd <<<"$input")
+  # This fires each time a verifier ends a turn, including a pause to wait on
+  # background work and the stop after its handback, whose last message holds
+  # no text; record_verdict keeps the verdict it states over those.
+  if is_verifier "$(jq -r '.agent_type // ""' <<<"$input")"; then
+    record_verdict "$cwd" "$(jq -r '.last_assistant_message // ""' <<<"$input")" "$agent_id"
+  fi
+  entry=$(pool_entry "$cwd")
+  [[ -n "$entry" ]] || return 0
+  [[ "$(jq -r .lease_holder <<<"$entry")" == "keel:agent-$agent_id" ]] || return 0
+  release_if_empty "$(jq -r .path <<<"$entry")" || true
+}
+
+# Returns every idle tree keel leased in this repository's pool that holds
+# nothing worth keeping, for sessions that ended without a stop hook running.
+# Then releases the stack of every tree already back in the pool, since
+# `treehouse return` by hand runs no hook and leaves a database behind. A tree
+# on the keep list is never touched. Dry run unless --apply.
+sweep() {
+  local apply=0 entry path held
+  [[ "${1:-}" == "--apply" ]] && apply=1
+  refresh_stale
+  while IFS= read -r entry; do
+    path=$(jq -r .path <<<"$entry")
+    if is_kept "$path"; then
+      echo "kept $path: on the keep list" >&2
+    elif held=$(run_holding "$path"); then
+      # A stale run is listed but never cleared here: it marks work that
+      # stopped mid-step, which `keel run stop stopped --tree` clears by hand.
+      echo "kept $path: run $held$(grep -qxF "$path" "$STALE_FILE" 2>/dev/null && echo ", stale")"
+    elif [[ "$apply" == 1 ]]; then
+      release_if_empty "$path" || true
+    else
+      echo "would check $path ($(jq -r .lease_holder <<<"$entry"))"
+    fi
+  done < <(treehouse status --json |
+    jq -c '.[] | select(.status == "leased" and (.lease_holder // "" | startswith("keel:")) and (.processes | length == 0))')
+  while IFS= read -r path; do
+    if is_kept "$path"; then
+      echo "kept $path: on the keep list" >&2
+    elif [[ "$apply" == 1 ]]; then
+      stack_release "$path"
+    else
+      echo "would release the stack of $path (returned)"
+    fi
+  done < <(treehouse status --json | jq -r '.[] | select(.status == "available") | .path')
+}
+
+is_kept() {
+  [[ -f "$KEEP_FILE" ]] && grep -qxF "$1" "$KEEP_FILE"
+}
+
+# A tree's stack keeps its pid, log and URL in the worktree's own git dir, which
+# git never tracks, so a running stack does not read as work in the tree.
+stack_state() {
+  local top
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $1"
+  echo "$(git -C "$top" rev-parse --absolute-git-dir)/keel-stack"
+}
+
+# The stack runs as the leader of its own session, so its pid is also the
+# process group that holds every server it started in the foreground.
+stack_alive() {
+  local pid
+  [[ -f "$1/pid" ]] || return 1
+  pid=$(<"$1/pid")
+  # Until setsid has run in the child there is no group yet, so the process
+  # itself counts too: on a loaded machine the first check can come first.
+  kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null
+}
+
+# stack_command <top> <field>: the repo config's stack.<field> for the tree,
+# dying when it is unset or the config cannot be read.
+stack_command() {
+  local cmd
+  cmd=$(config_get "stack.$2" "$1") || exit 1
+  [[ -n "$cmd" ]] || die "the repo config for $1 sets no stack.$2: add it under [stack] in its file in ~/.keel/you/repos"
+  echo "$cmd"
+}
+
+# The content of every file under the tree's top that the glob matches,
+# tracked or untracked but not ignored, as one hash, so an edit, a new file and
+# a deletion all change it, committed or not. The glob is a git pathspec with
+# :(glob) magic, so a trailing /** matches files at any depth below it. Fails
+# when git cannot read the glob, such as a path outside the tree.
+reset_fingerprint() { # reset_fingerprint <top> <glob>
+  (
+    cd "$1"
+    # A tracked file deleted from the tree has nothing to hash; leaving it out
+    # is what changes the hash.
+    git ls-files -z --cached --others --exclude-standard -- ":(glob)$2" | sort -zu |
+      { xargs -0r sha256sum 2>/dev/null || true; }
+  ) | sha256sum | cut -d' ' -f1
+}
+
+# Prints why the stack's next start needs stack.reset, or nothing when it does
+# not. The record the last up left says which branch it ran on, its HEAD, and
+# the fingerprint of the reset_when paths; stack_release deletes it, so a tree
+# back from the pool starts as new. A pool tree keeps its git dir, so no record
+# is not the same as a fresh checkout, and a plain marker would be wrong both
+# ways.
+reset_reason() { # reset_reason <record> <branch> <reset_when> <fingerprint>
+  local branch head paths
+  if [[ ! -f "$1" ]]; then
+    echo "this tree has no record of an earlier up"
+    return
+  fi
+  { read -r branch && read -r head && read -r paths; } <"$1" || true
+  if [[ "$branch" != "$2" ]]; then
+    echo "the last up ran on ${branch:-an unknown branch}, not $2"
+  elif [[ -n "$3" && "$paths" != "$4" ]]; then
+    echo "files matching $3 changed since the last up, at ${head:0:12}"
+  fi
+}
+
+# Starts the config's stack.run from the tree's top under setsid and nohup, so
+# it outlives the Claude session and the terminal that started it, and the
+# person can open it after the agent has finished. Ready means the URL
+# stack.url prints answers HTTP, since a stack that prints its URL can still be
+# minutes from serving. stack.reset is added to the command when reset_reason
+# gives a reason and the caller has not passed it already.
+stack_up() {
+  local dir="$1" top run url_cmd state url deadline reset reset_when sign_in branch fingerprint="" why
+  shift
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $dir"
+  run=$(stack_command "$top" run) || exit 1
+  url_cmd=$(stack_command "$top" url) || exit 1
+  reset=$(config_get stack.reset "$top") || exit 1
+  reset_when=$(config_get stack.reset_when "$top") || exit 1
+  sign_in=$(config_get stack.sign_in "$top") || exit 1
+  state=$(stack_state "$top")
+  branch=$(git -C "$top" rev-parse --abbrev-ref HEAD)
+  if [[ -n "$reset_when" ]]; then
+    fingerprint=$(reset_fingerprint "$top" "$reset_when") ||
+      die "stack.reset_when ($reset_when) is not a path git can match in $top"
+  fi
+  mkdir -p "$state"
+
+  why=""
+  [[ -z "$reset" ]] || why=$(reset_reason "$state/up" "$branch" "$reset_when" "$fingerprint")
+  if stack_alive "$state"; then
+    echo "keel: the stack is already running" >&2
+    [[ -z "$why" ]] || echo "keel: it needs stack.reset ($reset), since $why: \`keel stack down\` and up again add it" >&2
+  else
+    # The tree as this start sees it, recorded as up once the stack serves,
+    # whichever up sees that: a start that fails leaves the next up deciding
+    # as this one did, and a file changed while the stack boots still counts
+    # as changed.
+    printf '%s\n%s\n%s\n' "$branch" "$(git -C "$top" rev-parse HEAD)" "$fingerprint" >"$state/up.next"
+    if [[ -n "$why" && " $* " == *" $reset "* ]]; then
+      echo "keel: $why, and stack.reset ($reset) is already in the arguments" >&2
+    elif [[ -n "$why" ]]; then
+      echo "keel: adding stack.reset ($reset), since $why" >&2
+      run+=" $reset"
+    fi
+    (
+      cd "$top"
+      # The arguments are added to the command as words of their own.
+      setsid nohup bash -c "$run"' "$@"' keel-stack "$@" >"$state/log" 2>&1 </dev/null &
+      echo $! >"$state/pid"
+    )
+    rm -f "$state/url"
+  fi
+
+  deadline=$((SECONDS + ${KEEL_STACK_TIMEOUT:-900}))
+  for (( ; ; )); do
+    url=$(cd "$top" && bash -c "$url_cmd" 2>/dev/null) || url=""
+    if [[ -n "$url" ]] && curl -s -o /dev/null --max-time 5 "$url"; then
+      break
+    fi
+    if ! stack_alive "$state"; then
+      tail -n 40 "$state/log" >&2
+      die "the stack exited before it served; full log in $state/log"
+    fi
+    if ((SECONDS >= deadline)); then
+      tail -n 40 "$state/log" >&2
+      die "the stack did not serve in time and is still running; log in $state/log, \`keel stack down\` stops it"
+    fi
+    sleep 2
+  done
+  echo "$url" >"$state/url"
+  [[ ! -f "$state/up.next" ]] || mv "$state/up.next" "$state/up"
+  echo "$url"
+  [[ -z "$sign_in" ]] || echo "sign in: $sign_in"
+  echo "log: $state/log" >&2
+}
+
+# Stops what stack.run keeps in the foreground. Anything the command detached
+# on purpose, such as a local database, stays up like any other local database.
+stack_down() {
+  local state pid
+  # A tree that is already gone has nothing left to stop.
+  state=$(stack_state "$1" 2>/dev/null) || return 0
+  if stack_alive "$state"; then
+    pid=$(<"$state/pid")
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    for _ in {1..20}; do
+      stack_alive "$state" || break
+      sleep 0.5
+    done
+    if stack_alive "$state"; then kill -KILL -- "-$pid" 2>/dev/null || true; fi
+    echo "stopped the stack in $(git -C "$1" rev-parse --show-toplevel)"
+  fi
+  rm -f "$state/pid" "$state/url" "$state/up.next"
+}
+
+# Frees what the stack keeps after `stack down` on purpose, such as a local
+# database and its claim on a shared port range, so a tree going back to the
+# pool holds nothing: the config's stack.release, run from the tree's top. A
+# release that exits 2 had nothing to free. A config that cannot be read leaves
+# the stack unreleased, saying so, rather than stop the tree's return.
+stack_release() {
+  local top release code=0
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 0
+  # Whatever the release frees, the next up starts the tree as new.
+  rm -f "$(stack_state "$top")"/{up,up.next}
+  if ! release=$(config_get stack.release "$top"); then
+    echo "keel: the repo config for $top cannot be read, so its stack was not released" >&2
+    return 0
+  fi
+  [[ -n "$release" ]] || return 0
+  (cd "$top" && bash -c "$release") >&2 || code=$?
+  case "$code" in
+  0) echo "released the stack of $top" >&2 ;;
+  2) ;;
+  *) echo "keel: releasing the stack of $top failed with $code" >&2 ;;
+  esac
+}
+
+stack_status() {
+  local state
+  state=$(stack_state "$1")
+  if stack_alive "$state"; then
+    echo "running: $(cat "$state/url" 2>/dev/null || echo "starting, not serving yet")"
+    echo "log: $state/log"
+  else
+    echo "stopped"
+    return 1
+  fi
+}
+
+# Runs the repository's browser tests against the tree's running stack. With
+# the config's e2e.run they run as it says, from the tree's top, with {spec}
+# filled in shell-quoted, or empty when no spec is given.
+#
+# Without it, a command runs in the Playwright image matching the tree's
+# @playwright/test, in a container on `--network none`. The browser on the
+# host's network sees every Docker interface come and go and aborts in-flight
+# requests with ERR_NETWORK_CHANGED; in a namespace of its own it sees only
+# `lo`. The ports the config's stack.ports prints are relayed in through Unix
+# sockets in a directory both sides mount, so the app keeps the URLs it was
+# configured with.
+#
+# KEEL_E2E_STACK names another tree whose running stack to drive, so a
+# checkout without a stack of its own tests against it without writing there.
+e2e() {
+  local vars=() env=() ports=() top run spec="" ports_cmd port version image name dir code=0
+  while [[ "${1:-}" == -e ]]; do
+    [[ "${2:-}" == *=* ]] || die "usage: keel e2e [-e NAME=VALUE]... [spec | command...]"
+    vars+=("$2")
+    env+=(-e "$2")
+    shift 2
+  done
+  [[ "${1:-}" == -- ]] && shift
+
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $PWD"
+  run=$(config_get e2e.run "$top") || exit 1
+  ports_cmd=$(stack_command "$top" ports) || exit 1
+  while read -r _ port; do
+    [[ "$port" =~ ^[0-9]+$ ]] && ports+=("$port")
+  done < <(cd "${KEEL_E2E_STACK:-$top}" && bash -c "$ports_cmd")
+  ((${#ports[@]})) || die "stack.ports named no ports for ${KEEL_E2E_STACK:-$top}; has its stack started there?"
+
+  if [[ -n "$run" ]]; then
+    (($# <= 1)) || die "usage: keel e2e [-e NAME=VALUE]... [spec]: e2e.run is set, so it takes one spec, not a command"
+    if (($#)); then
+      [[ "$run" == *'{spec}'* ]] || die "e2e.run has no {spec} to fill, so it cannot run the spec $1: $run"
+      spec=$(printf '%q' "$1")
+    fi
+    (cd "$top" && env "${vars[@]}" bash -c "${run//'{spec}'/"$spec"}") || code=$?
+    return "$code"
+  fi
+
+  (($#)) || set -- npx playwright test
+  version=$(jq -r .version "$top/node_modules/@playwright/test/package.json" 2>/dev/null) ||
+    die "no @playwright/test installed in $top"
+  image="mcr.microsoft.com/playwright:v$version-noble"
+
+  name="keel-e2e-$$-$RANDOM"
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/keel-e2e.XXXXXX")
+  # shellcheck disable=SC2064 # expand now: the names are this run's
+  trap "docker rm -f '$name' >/dev/null 2>&1 || true; rm -rf '$dir'" EXIT
+  node "$LIB_DIR/sockrelay.mjs" host "$dir" "${ports[@]}" -- \
+    docker run --rm --name "$name" --network none --ipc=host --init \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp "${env[@]}" \
+    -v "$top:$top" -v "$dir:/keel/sock" -v "$LIB_DIR:/keel/lib:ro" -w "$PWD" \
+    "$image" node /keel/lib/sockrelay.mjs guest /keel/sock "${ports[@]}" -- "$@" || code=$?
+  return "$code"
+}
+
+hook_worktree_remove() {
+  local input path held
+  input=$(cat)
+  path=$(jq -r '.worktree_path // .path // empty' <<<"$input")
+  [[ -n "$path" ]] || die "WorktreeRemove gave no path: $input"
+  if held=$(run_holding "$path"); then
+    echo "kept $path: run $held" >&2
+    return 0
+  fi
+  stack_down "$path" >&2
+  stack_release "$path"
+  treehouse return "$path" >&2
+}
+
+# Refuses a merge, rebase, cherry-pick or revert that would move a protected
+# branch, and in a contracted run anything its grants do not cover;
+# lib/git-guard.py says how. Most commands name none of those verbs, so they
+# skip Python altogether.
+hook_git_guard() {
+  local input
+  input=$(cat)
+  local text cwd
+  # Quotes and backslashes go before the match, as the shell would drop them,
+  # so `pu''sh` cannot slip past; inside a contracted run every command goes
+  # to Python.
+  text=$(jq -r '.tool_input.command // empty' <<<"$input" | tr -d "'\"\\\\" | tr '\t' ' ')
+  cwd=$(jq -r '.cwd // empty' <<<"$input")
+  if ! [[ -n "$cwd" && -f "$(run_dir "$(tree_of "$cwd" 2>/dev/null || echo /nonexistent)")/contract.md" ]]; then
+    grep -Eq 'merge|rebase|cherry-pick|revert|commit|update-ref|push|send-pack|branch|tag|gh' <<<"$text" || return 0
+  fi
+  python3 -I "$LIB_DIR/git-guard.py" "$SELF" <<<"$input"
+}
+
+# Linear, over its GraphQL API, for any workspace. The repository picks the
+# workspace: its repo config's [linear] names the team and the env var holding
+# that workspace's API key. The key goes to curl in a header file, never on a
+# command line, and no message ever prints it.
+LINEAR_URL="${KEEL_LINEAR_URL:-https://api.linear.app/graphql}"
+
+# Prints "<team> <key env>" for the repository at $1, or dies saying what to
+# add or set.
+linear_target() {
+  local dir="$1" team env
+  team=$(config_get linear.team "$dir") || exit 1
+  env=$(config_get linear.key "$dir") || exit 1
+  [[ -n "$team" && -n "$env" ]] ||
+    die "no Linear team and key for $dir: add [linear] with team and key, the API key's env var, to a file in ~/.keel/you/repos that matches its origin"
+  echo "$team $env"
+}
+
+# Sends the JSON request body in file $1 and prints the response's data, or
+# dies with Linear's errors. LINEAR_ENV names the env var holding the key.
+linear_call() {
+  local body="$1" hdr out key
+  key="${!LINEAR_ENV:-}"
+  [[ -n "$key" ]] || die "$LINEAR_ENV is not set"
+  hdr=$(mktemp)
+  chmod 600 "$hdr"
+  printf 'Authorization: %s\nContent-Type: application/json\n' "$key" >"$hdr"
+  out=$(curl -sS -H @"$hdr" --data @"$body" "$LINEAR_URL" 2>&1) || {
+    rm -f "$hdr"
+    die "Linear did not answer: ${out//$key/<key>}"
+  }
+  rm -f "$hdr"
+  if ! jq -e . >/dev/null 2>&1 <<<"$out"; then
+    die "Linear answered with something other than JSON: ${out//$key/<key>}"
+  fi
+  if jq -e '.errors | length > 0' >/dev/null <<<"$out"; then
+    die "Linear refused the request: $(jq -r '[.errors[].message] | join("; ")' <<<"$out")"
+  fi
+  jq '.data' <<<"$out"
+}
+
+# gql <query> [jq args building the variables object...] -> data. The
+# variables come from `jq -n` with the given args, so Markdown read with
+# --rawfile is never escaped by hand.
+gql() {
+  local query="$1" vars body data
+  shift
+  vars=$(jq -n "$@" '$ARGS.named') || die "could not build the request"
+  body=$(mktemp)
+  jq -n --arg q "$query" --argjson v "$vars" '{query: $q, variables: $v}' >"$body"
+  data=$(linear_call "$body") || {
+    rm -f "$body"
+    exit 1
+  }
+  rm -f "$body"
+  echo "$data"
+}
+
+issue_uuid() {
+  gql 'query($id: String!) { issue(id: $id) { id } }' --arg id "$1" | jq -er '.issue.id' ||
+    die "no issue $1"
+}
+
+# Prints "<team id> <workspace name>" for the team key $1.
+team_id() {
+  gql 'query($key: String!) { teams(filter: {key: {eq: $key}}) { nodes { id } } organization { name } }' --arg key "$1" |
+    jq -er '"\(.teams.nodes[0].id // error) \(.organization.name)"' || die "no team $1 in this workspace"
+}
+
+# A project is found by its name, else, when the argument looks like one, by
+# its code, such as P-ANB-12, which Linear's project(id:) takes. The name goes
+# first, since a lookup by name never errors on a miss; Linear answers an
+# unknown code with an error, which here means only "not found".
+project_find() { # project_find <name or code> <fields>
+  local p
+  p=$(gql "query(\$name: String!) { projects(first: 1, filter: {name: {eq: \$name}}) { nodes { $2 } } }" --arg name "$1" |
+    jq '.projects.nodes[0] // empty') || exit 1
+  if [[ -z "$p" && "$1" =~ ^P-[A-Z]+-[0-9]+$ ]]; then
+    p=$(gql "query(\$id: String!) { project(id: \$id) { $2 } }" --arg id "$1" 2>/dev/null | jq '.project // empty') || p=""
+    [[ -n "$p" ]] || die "no project named or coded $1"
+  fi
+  [[ -n "$p" ]] || die "no project named $1"
+  echo "$p"
+}
+project_id() {
+  project_find "$1" id | jq -r .id
+}
+
+# The fields create and update both set, as their usage lines name them.
+ISSUE_FIELDS="[--assignee <me|name|email|none>] [--priority <urgent|high|medium|low|none>] [--parent <ID>]"
+
+# Prints the ID of the active person $1 names, as JSON: me is the key's owner
+# and none is null, which unassigns. An exact name, display name or email wins
+# over part of a name.
+assignee_id() {
+  local people
+  case "${1,,}" in
+  me) gql 'query { viewer { id } }' | jq .viewer.id ;;
+  none) echo null ;;
+  *)
+    people=$(gql 'query($who: String!) { users(first: 250, filter: {active: {eq: true}, or: [
+        {name: {containsIgnoreCase: $who}}, {displayName: {containsIgnoreCase: $who}}, {email: {eqIgnoreCase: $who}}]}) {
+        nodes { id name displayName email } } }' --arg who "$1" |
+      jq --arg who "$1" '.users.nodes
+        | (map(select(any(.name, .displayName, .email; ascii_downcase == ($who | ascii_downcase))))) as $exact
+        | if $exact == [] then . else $exact end') || exit 1
+    case "$(jq length <<<"$people")" in
+    0) die "no active person in this workspace matches $1" ;;
+    1) jq '.[0].id' <<<"$people" ;;
+    *) die "$1 matches more than one person: $(jq -r 'map("\(.name) <\(.email)>") | join(", ")' <<<"$people")" ;;
+    esac
+    ;;
+  esac
+}
+
+# Adds the assignee, priority and parent given, each empty when not, to the
+# caller's args, so one not given is never sent.
+issue_field_args() { # issue_field_args <assignee> <priority> <parent>
+  local value
+  if [[ -n "$2" ]]; then
+    case "${2,,}" in
+    none) value=0 ;;
+    urgent) value=1 ;;
+    high) value=2 ;;
+    medium) value=3 ;;
+    low) value=4 ;;
+    *) die "no priority named $2: use urgent, high, medium, low or none" ;;
+    esac
+    args+=(--argjson priority "$value")
+  fi
+  if [[ -n "$1" ]]; then
+    value=$(assignee_id "$1") || exit 1
+    args+=(--argjson assigneeId "$value")
+  fi
+  if [[ -n "$3" ]]; then
+    value=$(issue_uuid "$3") || exit 1
+    args+=(--arg parentId "$value")
+  fi
+}
+
+need_value() {
+  [[ -n "${2:-}" ]] || die "$1 needs a value"
+}
+need_file() {
+  need_value "$@"
+  [[ -f "$2" ]] || die "no such file: $2"
+}
+
+# keel issue begin settles issue steps 1 and 2: which issue, and whether its
+# state and blockers let the build go on, stop, or need the user. It exits 0 on
+# go and 2 on stop or ask, with the facts, as keel merge does.
+ISSUE_FACTS='{}'
+
+issue_result() { # issue_result <go|stop|ask> <reason>
+  [[ "$1" == go ]] || EVENT_REASON="$2"
+  jq -n --arg r "$1" --arg why "$2" --argjson f "$ISSUE_FACTS" '{result: $r, reason: $why} + $f'
+  [[ "$1" == go ]] || exit 2
+}
+
+issue_cmd() { # issue begin [ID]
+  local id issue state project base ref cleared target
+  event_start "issue${1:+ $1}" "$@"
+  [[ "${1:-}" == begin && $# -le 2 ]] || die "usage: keel issue begin [ID]"
+  id=$(tr '[:lower:]' '[:upper:]' <<<"${2:-}")
+  if [[ -z "$id" ]]; then
+    id=$(git branch --show-current 2>/dev/null | grep -oE '[A-Za-z]+-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
+    [[ -n "$id" ]] || issue_result ask "name the issue: no ID was given and the branch name holds none"
+  fi
+  target=$(linear_target "$PWD") || exit 1
+  LINEAR_ENV=${target#* }
+  issue=$(gql 'query IssueBegin($id: String!) { issue(id: $id) {
+      identifier branchName description labels { nodes { name } } state { name } project { name }
+      inverseRelations { nodes { type issue { identifier state { name type } project { name } } } } } }' --arg id "$id" | jq -c .issue)
+  [[ "$issue" != null ]] || die "Linear has no issue $id"
+  state=$(jq -r .state.name <<<"$issue")
+  project=$(jq -r '.project.name // ""' <<<"$issue")
+  # A blocker in the same project counts as cleared inside a project build once
+  # a commit on this branch has a headline starting with its ID.
+  base=$(config_get branches.base "$PWD") || exit 1
+  ref=""
+  if [[ -n "$base" ]] && git rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then ref="origin/$base"; fi
+  cleared=$([[ -z "$ref" ]] || git log --format=%s "$ref..HEAD" | { grep -oE '^[A-Z]+-[0-9]+' || true; } | sort -u | jq -Rsc 'split("\n")[:-1]')
+  # The branch is <type>/<Linear's branchName without its user prefix>: fix for
+  # an issue filed from the bug template, which /keel:pickup tells by its
+  # Symptom heading, chore for one labelled Chore, else feature.
+  ISSUE_FACTS=$(jq -c --arg p "$project" --argjson cleared "${cleared:-[]}" '{id: .identifier,
+    branch: ((if (.description // "" | split("\n") | any(test("^## Symptom\\s*$"))) then "fix"
+      elif any((.labels.nodes // [])[]; .name | ascii_downcase == "chore") then "chore" else "feature" end)
+      + "/" + (.branchName | sub("^[^/]*/"; ""))),
+    branchName, state: .state.name,
+    blockers: [.inverseRelations.nodes[] | select(.type == "blocks" and (.issue.state.type | IN("completed", "canceled") | not))
+      | .issue | {id: .identifier, state: .state.name,
+        cleared: ((.project.name // "") == $p and $p != "" and (.identifier | IN($cleared[])))}]}' <<<"$issue")
+  case "$state" in
+  Backlog | Todo | "In Progress") ;;
+  "In Review" | "In Staging" | Done | Canceled | Duplicate) issue_result stop "$id is $state" ;;
+  *) issue_result ask "$id is in $state, which is neither a state to go on from nor one to stop at" ;;
+  esac
+  local open
+  open=$(jq -r '[.blockers[] | select(.cleared | not) | .id] | join(", ")' <<<"$ISSUE_FACTS")
+  [[ -z "$open" ]] || issue_result ask "$id is blocked by $open, still open"
+  issue_result go "$id is $state, with nothing open blocking it"
+}
+
+linear() {
+  local verb="${1:-}" target team
+  shift || true
+  [[ -n "$verb" ]] || die "usage: keel linear team|get|search|create|update|comment|relate|project ..."
+  target=$(linear_target "$PWD") || exit 1
+  team=${target% *}
+  LINEAR_ENV=${target#* }
+  case "$verb" in
+  team) echo "$team" ;;
+  get) linear_get "$@" ;;
+  create) linear_create "$team" "$@" ;;
+  update) linear_update "$@" ;;
+  comment) linear_comment "$@" ;;
+  relate) linear_relate "$@" ;;
+  project) linear_project "$team" "$@" ;;
+  search) linear_search "$team" "$@" ;;
+  *) die "unknown linear verb: $verb" ;;
+  esac
+}
+
+linear_get() {
+  [[ $# -eq 1 ]] || die "usage: keel linear get <ID>"
+  gql 'query($id: String!) { issue(id: $id) {
+      identifier title description url branchName priority
+      state { name type } team { key } project { name } parent { identifier title } assignee { name }
+      relations { nodes { type relatedIssue { identifier title state { name } } } }
+      inverseRelations { nodes { type issue { identifier title state { name } } } }
+      comments { nodes { body createdAt user { name } } } } }' --arg id "$1" | jq '.issue'
+}
+
+linear_create() {
+  local team="$1" title="" body="" project="" assignee="" priority="" parent="" blocked=() tid org pid data id url
+  shift
+  while (($#)); do
+    case "$1" in
+    --title) title="${2:-}" && shift 2 ;;
+    --body) body="${2:-}" && shift 2 ;;
+    --project) project="${2:-}" && shift 2 ;;
+    --blocked-by) blocked+=("${2:-}") && shift 2 ;;
+    --assignee) need_value "$@" && assignee="$2" && shift 2 ;;
+    --priority) need_value "$@" && priority="$2" && shift 2 ;;
+    --parent) need_value "$@" && parent="$2" && shift 2 ;;
+    *) die "usage: keel linear create --title <t> --body <file> [--project <name>] [--blocked-by <ID>]... $ISSUE_FIELDS" ;;
+    esac
+  done
+  [[ -n "$title" ]] || die "create needs --title"
+  need_file --body "$body"
+  read -r tid org <<<"$(team_id "$team")" || exit 1
+  [[ -n "$tid" ]] || exit 1
+  local args=(--arg teamId "$tid" --arg title "$title" --rawfile description "$body")
+  if [[ -n "$project" ]]; then
+    pid=$(project_id "$project") || exit 1
+    args+=(--arg projectId "$pid")
+  fi
+  issue_field_args "$assignee" "$priority" "$parent"
+  data=$(gql 'mutation($teamId: String!, $title: String!, $description: String, $projectId: String,
+      $assigneeId: String, $priority: Int, $parentId: String) {
+      issueCreate(input: {teamId: $teamId, title: $title, description: $description, projectId: $projectId,
+        assigneeId: $assigneeId, priority: $priority, parentId: $parentId}) {
+        issue { id identifier url assignee { name } } } }' "${args[@]}") || exit 1
+  id=$(jq -r '.issueCreate.issue.identifier' <<<"$data")
+  url=$(jq -r '.issueCreate.issue.url' <<<"$data")
+  local b
+  for b in "${blocked[@]}"; do
+    linear_relate "$b" blocks "$id" >/dev/null || exit 1
+  done
+  # Names the assignee, since part of a name is enough to pick one.
+  echo "$id $url (team $team, workspace $org$(jq -r '.issueCreate.issue.assignee.name // empty | ", assigned to \(.)"' <<<"$data"))"
+}
+
+linear_update() {
+  local usage="usage: keel linear update <ID> [--state <name>] [--body <file>] $ISSUE_FIELDS | <ID> --state <name> --only-from <state,...>"
+  local id="${1:-}" state="" body="" from="" assignee="" priority="" parent="" sid issue now
+  [[ -n "$id" && "$id" != --* ]] || die "$usage"
+  shift
+  while (($#)); do
+    case "$1" in
+    --state) state="${2:-}" && shift 2 ;;
+    --body) body="${2:-}" && shift 2 ;;
+    --only-from)
+      [[ -n "${2:-}" ]] || die "--only-from needs the states to move from, such as Backlog,Todo"
+      from="$2" && shift 2
+      ;;
+    --assignee) need_value "$@" && assignee="$2" && shift 2 ;;
+    --priority) need_value "$@" && priority="$2" && shift 2 ;;
+    --parent) need_value "$@" && parent="$2" && shift 2 ;;
+    *) die "$usage" ;;
+    esac
+  done
+  [[ -n "$state$body$assignee$priority$parent" ]] || die "update needs a field to set: $usage"
+  # --only-from leaves the issue as it is when its state is not named, so any other field would be dropped unsaid.
+  [[ -z "$from" || ( -n "$state" && -z "$body$assignee$priority$parent" ) ]] || die "--only-from needs --state, and no other field"
+  local args=(--arg id "$id")
+  if [[ -n "$state" ]]; then
+    issue=$(gql 'query($id: String!) { issue(id: $id) { state { name } team { states { nodes { id name } } } } }' --arg id "$id")
+    sid=$(jq -er --arg s "$state" '.issue.team.states.nodes[] | select(.name == $s) | .id' <<<"$issue") ||
+      die "no state named $state in $id's team"
+    # Moving only from the states named, so a step that runs twice never moves an issue back.
+    now=$(jq -r '.issue.state.name // empty' <<<"$issue")
+    if [[ -n "$from" ]] && ! tr ',' '\n' <<<"$from" | sed 's/^ *//; s/ *$//' | grep -qxF "$now"; then
+      echo "$id $now (unchanged: only from ${from//,/, })"
+      return 0
+    fi
+    args+=(--arg stateId "$sid")
+  fi
+  if [[ -n "$body" ]]; then
+    need_file --body "$body"
+    args+=(--rawfile description "$body")
+  fi
+  issue_field_args "$assignee" "$priority" "$parent"
+  # Prints what Linear now holds for each field set, not what was asked for.
+  gql 'mutation($id: String!, $stateId: String, $description: String, $assigneeId: String, $priority: Int, $parentId: String) {
+      issueUpdate(id: $id, input: {stateId: $stateId, description: $description,
+        assigneeId: $assigneeId, priority: $priority, parentId: $parentId}) {
+        issue { identifier state { name } assignee { name } priority priorityLabel parent { identifier } } } }' "${args[@]}" |
+    jq -r --arg assignee "$assignee" --arg priority "$priority" --arg parent "$parent" '.issueUpdate.issue
+      | ["\(.identifier) \(.state.name)",
+         if $assignee == "" then empty elif .assignee then "assigned to \(.assignee.name)" else "unassigned" end,
+         if $priority == "" then empty elif .priority == 0 then "no priority" else "priority \(.priorityLabel)" end,
+         if $parent == "" then empty else "under \(.parent.identifier)" end]
+      | join(", ")'
+}
+
+linear_comment() {
+  [[ $# -eq 3 && "$2" == --body ]] || die "usage: keel linear comment <ID> --body <file>"
+  need_file --body "$3"
+  local uuid
+  uuid=$(issue_uuid "$1") || exit 1
+  gql 'mutation($issueId: String!, $body: String!) { commentCreate(input: {issueId: $issueId, body: $body}) {
+      comment { url } } }' --arg issueId "$uuid" --rawfile body "$3" | jq -r '.commentCreate.comment.url'
+}
+
+linear_relate() {
+  [[ $# -eq 3 && "$2" == blocks ]] || die "usage: keel linear relate <A> blocks <B>"
+  local a b
+  a=$(issue_uuid "$1") || exit 1
+  b=$(issue_uuid "$3") || exit 1
+  gql 'mutation($a: String!, $b: String!) { issueRelationCreate(input: {issueId: $a, relatedIssueId: $b, type: blocks}) {
+      success } }' --arg a "$a" --arg b "$b" >/dev/null || exit 1
+  echo "$1 blocks $3"
+}
+
+# The project with its issues, each with the issues that block it.
+project_get() { # project_get <name or code>
+  project_find "$1" 'name description content url state
+      issues(first: 100) { nodes { identifier title state { name }
+        inverseRelations(first: 20) { nodes { type issue { identifier } } } } }'
+}
+
+# A project's description is capped at 255 characters by Linear, so the long
+# text goes in its content.
+linear_project() {
+  local team="$1" verb="${2:-}" name="${3:-}" summary="" body="" tid pid project
+  [[ -n "$verb" && -n "$name" ]] || die "usage: keel linear project create|get|order|update <name> [--summary <s>] [--body <file>]"
+  shift 3
+  while (($#)); do
+    case "$1" in
+    --summary) summary="${2:-}" && shift 2 ;;
+    --body) body="${2:-}" && shift 2 ;;
+    *) die "usage: keel linear project create|get|order|update <name> [--summary <s>] [--body <file>]" ;;
+    esac
+  done
+  ((${#summary} <= 255)) || die "--summary is ${#summary} characters; Linear allows 255. Put the rest in --body"
+  [[ -z "$body" ]] || need_file --body "$body"
+  local args=()
+  [[ -n "$summary" ]] && args+=(--arg description "$summary")
+  [[ -n "$body" ]] && args+=(--rawfile content "$body")
+  case "$verb" in
+  get) project_get "$name" ;;
+  order)
+    # Build order: an issue comes after every issue in the project that blocks
+    # it, and among those ready, the lowest number goes first, then the team
+    # key, so the same project always gives the same order. A blocker outside the project is
+    # the issue's own playbook's to ask about.
+    project=$(project_get "$name") || exit 1
+    jq -r '
+      .issues.nodes | map({id: .identifier, title, state: .state.name,
+        by: [.inverseRelations.nodes[] | select(.type == "blocks") | .issue.identifier]}) as $all
+      | ($all | map(.id)) as $ids
+      | {placed: [], left: $all}
+      | until(.left == [];
+          (.placed | map(.id)) as $done
+          | ([.left[] | select(all(.by[]; . as $b | ($ids | index($b)) == null or ($done | index($b)) != null))]
+             | sort_by(.id | capture("^(?<team>.*)-(?<n>[0-9]+)$") | [(.n | tonumber), .team])) as $ready
+          | if $ready == [] then error("these issues block each other: \(.left | map(.id) | join(" "))")
+            else .placed += [$ready[0]] | .left -= [$ready[0]] end)
+      | .placed[] | "\(.id)\t\(.state)\t\(.title)"' <<<"$project" || die "could not order the issues of $name"
+    ;;
+  create)
+    tid=$(team_id "$team") || exit 1
+    tid=${tid%% *}
+    gql 'mutation($name: String!, $teamId: String!, $description: String, $content: String) {
+        projectCreate(input: {name: $name, teamIds: [$teamId], description: $description, content: $content}) {
+          project { name url } } }' "${args[@]}" --arg name "$name" --arg teamId "$tid" |
+      jq -r '.projectCreate.project | "\(.name) \(.url)"'
+    ;;
+  update)
+    [[ -n "$summary" || -n "$body" ]] || die "project update needs --summary or --body"
+    pid=$(project_id "$name") || exit 1
+    gql 'mutation($id: String!, $description: String, $content: String) {
+        projectUpdate(id: $id, input: {description: $description, content: $content}) {
+          project { name url } } }' "${args[@]}" --arg id "$pid" |
+      jq -r '.projectUpdate.project | "\(.name) \(.url)"'
+    ;;
+  *) die "unknown project verb: $verb" ;;
+  esac
+}
+
+# The team's open issues whose title contains the text, for a duplicate check
+# before filing.
+linear_search() {
+  local team="$1"
+  shift
+  [[ $# -ge 1 ]] || die "usage: keel linear search <text>"
+  gql 'query($team: String!, $text: String!) { issues(first: 50, filter: {
+      team: {key: {eq: $team}}, title: {containsIgnoreCase: $text},
+      state: {type: {nin: ["completed", "canceled"]}} }) {
+      nodes { identifier title url state { name } } } }' --arg team "$team" --arg text "$*" |
+    jq -r '.issues.nodes[] | "\(.identifier)\t\(.state.name)\t\(.title)\t\(.url)"'
+}
+
+# ~/.keel/you is the user's, so init only fills in what is missing, and keeps a
+# local git history so an edit, such as one /keel-reflect applied, can be undone.
+init() {
+  local you="$HOME/.keel/you" f
+  mkdir -p "$you"
+  for f in "$TEMPLATES_DIR"/you/*; do
+    [[ -e "$you/${f##*/}" ]] && continue
+    cp -r "$f" "$you/${f##*/}"
+    echo "wrote    $you/${f##*/}"
+  done
+  if [[ ! -d "$you/.git" ]]; then
+    git init -q "$you"
+    echo "git init $you"
+  fi
+}
+
+version() {
+  local current
+  if [[ -n "$PLUGIN" ]]; then
+    echo "${KEEL_ROOT##*/} (the plugin)"
+    return
+  fi
+  current=$(readlink "$HOME/.keel/current") || die "no ~/.keel/current; run install.sh from a keel checkout"
+  # -ef, since install.sh records the real path and $HOME may not be one.
+  if [[ "$(dirname "$current")" -ef "$VERSIONS_DIR" ]]; then
+    basename "$current"
+  else
+    echo "$current (a checkout, through keel use)"
+  fi
+}
+
+# Every switch runs the target copy's own install.sh, which swaps
+# ~/.keel/current, merges that copy's settings and relinks its skills. A
+# running session keeps what it already loaded and reads every file it has not
+# yet from the new copy, so it is told rather than stopped.
+switch_to() {
+  local dir="$1" f to pid live=0
+  [[ -x "$dir/install.sh" ]] || die "$dir is not a keel copy: it has no install.sh"
+  # install.sh --global links tools and treehouse's config through
+  # ~/.keel/current. A copy without one of them, such as a release from before
+  # the switch, would leave that link dangling, and its install.sh would put
+  # back the exclusion of ~/.claude/CLAUDE.md, by then keel's own rules.
+  for f in "$HOME"/.local/bin/* "$HOME/.config/treehouse/config.toml"; do
+    [[ -L "$f" ]] || continue
+    to=$(readlink "$f") || continue
+    [[ "$to" == "$HOME/.keel/current/"* ]] || continue
+    [[ -e "$dir/${to#"$HOME/.keel/current/"}" ]] ||
+      die "$dir has no ${to#"$HOME/.keel/current/"}, which $f links to through ~/.keel/current; undo the install.sh --global step that linked it first (docs/switch.md)"
+  done
+  for f in "$HOME"/.keel/claude/sessions/*.json; do
+    [[ -f "$f" ]] || continue
+    pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && live=$((live + 1))
+  done
+  ((live == 0)) || echo "warning: $live keel session(s) running; each reads keel's files from the new version from now on" >&2
+  "$dir/install.sh"
+  # A release from before keel managed ~/.keel/current links straight to itself.
+  [[ "$HOME/.keel/current" -ef "$dir" ]] ||
+    die "$dir did not take over ~/.keel/current, so it predates keel's version switching; switch to a newer one"
+}
+
+update() {
+  local v="${1:-}" tmp
+  if [[ -z "$v" ]]; then
+    v=$(curl -fsSL "$KEEL_API/repos/$KEEL_REPO/releases/latest" | jq -r '.tag_name // empty') ||
+      die "could not read keel's newest release from $KEEL_API/repos/$KEEL_REPO/releases/latest"
+  fi
+  [[ "$v" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]] || die "not a keel version: ${v:-nothing}"
+  if [[ ! -d "$VERSIONS_DIR/$v" ]]; then
+    mkdir -p "$VERSIONS_DIR"
+    # Unpacked beside its final name and renamed only once complete, so an
+    # interrupted download never leaves a half version to switch to.
+    tmp=$(mktemp -d "$VERSIONS_DIR/.$v.XXXXXX")
+    if ! curl -fsSL "$KEEL_GITHUB/$KEEL_REPO/archive/refs/tags/$v.tar.gz" | tar -xz -C "$tmp" --strip-components=1; then
+      rm -rf -- "$tmp"
+      die "could not download keel $v from $KEEL_GITHUB/$KEEL_REPO"
+    fi
+    mv -T "$tmp" "$VERSIONS_DIR/$v"
+  fi
+  switch_to "$VERSIONS_DIR/$v"
+  prune_versions
+}
+
+# Keeps the newest VERSIONS_KEPT releases, and whichever current and previous
+# point at, so a rollback always has somewhere to go.
+prune_versions() {
+  local keep v l
+  local -a all=()
+  for v in "$VERSIONS_DIR"/v*; do
+    [[ -d "$v" ]] && all+=("${v##*/}")
+  done
+  keep=$(
+    printf '%s\n' "${all[@]}" | sort -V | tail -n "$VERSIONS_KEPT"
+    for l in current previous; do
+      # An if, not a bare &&: a false last test would fail this substitution and, under set -e, keel.
+      if v=$(readlink "$HOME/.keel/$l") && [[ "$(dirname "$v")" -ef "$VERSIONS_DIR" ]]; then basename "$v"; fi
+    done
+  )
+  for v in "${all[@]}"; do
+    grep -qxF "$v" <<<"$keep" || rm -rf -- "${VERSIONS_DIR:?}/$v"
+  done
+}
+
+rollback() {
+  local previous
+  previous=$(readlink "$HOME/.keel/previous") || die "no version to roll back to: nothing has switched yet"
+  [[ -d "$previous" ]] || die "the previous version, $previous, is gone"
+  switch_to "$previous"
+}
+
+use() {
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: keel use <path|version>"
+  if [[ -d "$target" ]]; then
+    switch_to "$(cd "$target" && pwd -P)"
+  else
+    update "$target"
+  fi
+}
+
+template_for() {
+  local name="$1"
+  [[ "$name" =~ ^[a-z0-9-]+$ ]] || die "not a template name: $name"
+  [[ -f "$TEMPLATES_DIR/$name.md" ]] || die "no template named $name; \`keel template\` lists them"
+  cat "$TEMPLATES_DIR/$name.md"
+}
+
+template_names() {
+  local f
+  for f in "$TEMPLATES_DIR"/*.md; do
+    basename "$f" .md
+  done
+}
+
+# Runs: every task a playbook routes is a run, recorded outside the tree in
+# $RUNS_DIR/<tree-key>/status.json so a run never shows as work in the tree
+# and never blocks a pool return by accident. docs/status.md is the schema.
+
+# The tree's absolute path with every / and . turned into -, as Claude Code
+# names its project folders: readable, and stable for the tree's life.
+tree_key() {
+  local p="${1%/}"
+  echo "${p//[\/.]/-}"
+}
+
+# The tree a path belongs to: its git toplevel, else the path itself.
+tree_of() {
+  git -C "$1" rev-parse --show-toplevel 2>/dev/null || (cd "$1" && pwd -P)
+}
+
+run_dir() { echo "$RUNS_DIR/$(tree_key "$1")"; }
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# Writes JSON on stdin to $1 through a temporary file in the same directory
+# and a rename, so a reader polling the file only ever sees a whole one.
+write_atomic() {
+  local tmp
+  tmp=$(mktemp "$(dirname "$1")/.status.XXXXXX")
+  cat >"$tmp" && mv -f "$tmp" "$1"
+}
+
+# Applies a jq filter to the run's status.json, stamping updated_at. jq runs
+# before the write rather than into it, so a filter that fails or prints
+# nothing leaves status.json as it was instead of renaming an empty file over it.
+run_update() { # run_update <run dir> <jq filter> [jq args...]
+  local dir="$1" filter="$2" json
+  shift 2
+  json=$(jq --arg now "$(now)" "$@" "($filter) | .updated_at = \$now" "$dir/status.json") || return
+  [[ -n "$json" ]] || die "the update to $dir/status.json printed nothing, so it was left as it was"
+  write_atomic "$dir/status.json" <<<"$json"
+}
+
+# jq definitions for a step's attempts, prefixed to a run_update filter. A
+# step set to doing opens an attempt; whatever moves the run off the step
+# closes it, saying how: done, skipped, left (another step started), paused or
+# ended (the run stopped). A step from before attempts has no key, which jq
+# reads as an empty list.
+ATTEMPTS_JQ='
+  def close_attempt($how): if (.attempts | length) > 0 and .attempts[-1].ended_at == null
+    then .attempts[-1] |= (.ended_at = $now | .state = $how) else . end;
+  def close_attempts($how): .steps |= map(close_attempt($how));'
+
+# Prints "<playbook> <state> at step <n>" when the tree has an active or
+# paused run, and fails when it has none.
+run_holding() {
+  local dir
+  dir=$(run_dir "$1")
+  [[ -f "$dir/status.json" ]] || return 1
+  jq -er 'select(.state == "active" or .state == "paused")
+    | "\(.playbook) \(.state) at step \(.current // "none")"' "$dir/status.json"
+}
+
+run_start() {
+  local playbook="" goal="" steps="" replace=0 contract="" allow_passing=0 tree branch team dir held done_cmd="" out playbook_hash="" book="" lines stages=""
+  while (($#)); do
+    case "$1" in
+    --playbook) playbook="${2:-}" && shift 2 ;;
+    --goal) goal="${2:-}" && shift 2 ;;
+    --steps) steps="${2:-}" && shift 2 ;;
+    --replace) replace=1 && shift ;;
+    --contract) contract="${2:-}" && shift 2 ;;
+    --allow-passing) allow_passing=1 && shift ;;
+    *) die "usage: keel run start --playbook <name> --goal <text> [--steps <file>] [--contract <file> [--allow-passing]] [--replace]" ;;
+    esac
+  done
+  [[ -n "$playbook" && -n "$goal" ]] || die "run start needs --playbook and --goal"
+  # The playbook is read once, so its steps and its hash come from the same version.
+  if [[ -f "$METHOD_DIR/playbooks/$playbook.md" ]]; then
+    book=$(cat "$METHOD_DIR/playbooks/$playbook.md" && echo x)
+    book=${book%x}
+    playbook_hash=$(printf '%s' "$book" | sha256sum | cut -d' ' -f1)
+  fi
+  # A steps file wins; without one, the steps are the playbook's numbered lines,
+  # as keel stats reads them.
+  if [[ -n "$steps" ]]; then
+    [[ -f "$steps" ]] || die "no such steps file: $steps"
+    lines=$(cat "$steps")
+  elif [[ -n "$book" ]]; then
+    lines=$(grep -E '^[0-9]+\.[[:space:]]+' <<<"$book" || true)
+    # One line per step, in step order: the stage heading it sits under inside
+    # "## Steps", lowercased, or empty under no or an unknown heading.
+    stages=$(awk '
+      /^## / { steps = ($0 ~ /^## Steps[[:space:]]*$/); stage = ""; next }
+      /^### / && steps { stage = tolower($0); sub(/^### /, "", stage); sub(/[[:space:]]+$/, "", stage)
+                         if (stage !~ /^(understanding|building|checking|shipping)$/) stage = ""; next }
+      /^[0-9]+\.[[:space:]]+/ { print stage }' <<<"$book")
+  else
+    die "no playbook named $playbook: give its steps with --steps <file>, one per line"
+  fi
+  # Checked before anything is archived, so a run with no steps replaces nothing.
+  if ! sed -E 's/^[[:space:]]*([0-9]+[.)]|[-*])[[:space:]]+//' <<<"$lines" | grep -q '[^[:space:]]'; then
+    if [[ -n "$steps" ]]; then die "the steps file holds no steps"; fi
+    die "the $playbook playbook has no numbered steps"
+  fi
+  tree=$(tree_of "$PWD")
+  dir=$(run_dir "$tree")
+  if [[ "$replace" == 0 ]] && held=$(run_holding "$tree"); then
+    die "run $held already holds $tree; finish it with \`keel run stop\`, or start with --replace"
+  fi
+  # A done check that already passes would let the run end before any work.
+  if [[ -n "$contract" ]]; then
+    done_cmd=$(contract_check "$contract") || exit 1
+    # Read it whole first: a pipe into head would close early on run_done_check's output.
+    out=$(run_done_check "$tree" "$done_cmd")
+    if [[ "$(head -1 <<<"$out")" == 0 && "$allow_passing" == 0 ]]; then
+      die "the contract's done check already passes, so it cannot tell when the work is done; make it fail today, or pass --allow-passing"
+    fi
+  fi
+  if held=$(run_holding "$tree"); then
+    [[ "$replace" == 1 ]] || die "run $held already holds $tree; finish it with \`keel run stop\`, or start with --replace"
+    run_archive "$dir" stopped "replaced by a new run"
+  elif [[ -f "$dir/status.json" ]]; then
+    # A run that ended on its own, by giving up or by its budget, is still
+    # listed for its Attention; a new run moves it to the archive as it is.
+    run_archive "$dir" "$(jq -r .state "$dir/status.json")" "$(jq -r '.note // ""' "$dir/status.json")"
+  fi
+  branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || echo "")
+  # A broken config does not stop the run: its message shows, and the run
+  # starts with no issues rather than failing over a field it can do without.
+  team=$(config_get linear.team "$tree") || team=""
+  mkdir -p "$dir"
+  # One step per non-empty line, a leading "1. " or "- " dropped, with the stage
+  # on the same line of $stages, null without one. Step 1 opens with the run,
+  # so its work is counted as its own from the start. The run's first issue is
+  # the first id of the repository's team in the branch name, in any case and
+  # whole, so anb-14 is never read out of anb-140; with no team, none.
+  jq -n --arg tree "$tree" --arg branch "$branch" --arg playbook "$playbook" --arg goal "$goal" \
+    --arg now "$(now)" --arg steps "$lines" --arg stages "$stages" --arg ph "$playbook_hash" --arg team "$team" '{
+      version: 1, tree: $tree, branch: $branch, playbook: $playbook, goal: $goal,
+      issues: (if $team | test("^[A-Za-z0-9]+$")
+               then [$branch | ascii_upcase | match("(?<![A-Z0-9])" + ($team | ascii_upcase) + "-[0-9]+(?![0-9])") | .string]
+               else [] end),
+      playbook_hash: (if $ph == "" then null else $ph end),
+      state: "active",
+      steps: (($stages | split("\n")) as $st | [$steps | split("\n") | to_entries[]
+              | {title: (.value | sub("^\\s*([0-9]+[.)]|[-*])\\s+"; "")), stage: ($st[.key] // "" | if . == "" then null else . end)}
+              | select(.title | test("\\S"))
+              | {title, state: "pending", reason: null, skip_code: null, attempts: [], stage}]),
+      current: 1, started_at: $now, updated_at: $now, stale: false,
+      attention: 0, done_check: null, verifier: null, gate: null, contract_hash: null
+    } | .steps[0] |= (.state = "doing" | .attempts = [{started_at: $now, ended_at: null, state: "doing"}])' | write_atomic "$dir/status.json"
+  if [[ -n "$contract" ]]; then
+    cp "$contract" "$dir/contract.md"
+    run_update "$dir" '.contract_hash = $h' --arg h "$(sha256sum "$dir/contract.md" | cut -d' ' -f1)"
+  fi
+  echo "run $playbook started in $tree${contract:+, held to its contract}"
+}
+
+# The run's folder for the tree at --tree, else the current tree, when it has
+# an active or paused run.
+held_run_dir() { # held_run_dir <tree or ""> [any]: "any" also takes a run that has ended
+  local tree="$1" dir
+  tree=$(tree_of "${tree:-$PWD}")
+  dir=$(run_dir "$tree")
+  if [[ "${2:-}" == any ]]; then
+    [[ -f "$dir/status.json" ]] || die "no run in $tree"
+  else
+    run_holding "$tree" >/dev/null || die "no active run in $tree"
+  fi
+  echo "$dir"
+}
+
+# Adds an issue id to the run's issues, after those already there, unless it is
+# one of them, when status.json is left untouched. A run from before issues has
+# no key, which jq reads as an empty list. A paused run stays paused.
+run_add_issue() { # run_add_issue <run dir> <ID>
+  jq -e --arg id "$2" '(.issues // []) | index([$id]) != null' "$1/status.json" >/dev/null && return 0
+  run_update "$1" '.issues = (.issues // []) + [$id]' --arg id "$2"
+}
+
+run_issue() {
+  local usage="usage: keel run issue add <ID>" dir
+  [[ "${1:-}" == add && $# -eq 2 ]] || die "$usage"
+  [[ "$2" =~ ^[A-Za-z]+-[0-9]+$ ]] || die "$2 is not an issue id, such as ABC-123"
+  dir=$(held_run_dir "") || exit 1
+  run_add_issue "$dir" "$(tr '[:lower:]' '[:upper:]' <<<"$2")"
+}
+
+# Why a step was skipped, from a fixed set so skips can be counted: the step
+# does not apply to this task, its work was done earlier, the user said to
+# skip it, or it cannot run here.
+SKIP_CODES="not-applicable already-done user-said blocked"
+
+run_step() {
+  local usage="usage: keel run step <n> doing|done [--next] | skip <code> [note] [--next]" next=false dir count
+  # --next, last, also starts the step after: one call to close a step and open the next.
+  if (($#)) && [[ "${!#}" == --next ]]; then
+    next=true
+    set -- "${@:1:$#-1}"
+  fi
+  local n="${1:-}" state="${2:-}" code="${3:-}" reason="${4:-}"
+  [[ "$n" =~ ^[0-9]+$ && $# -le 4 ]] || die "$usage"
+  [[ "$next" == false || "$state" != doing ]] || die "--next follows done or skip, not doing"
+  case "$state" in
+  doing | done) (($# <= 2)) || die "only skip takes a code and a note" ;;
+  skip) [[ "$code" =~ ^[a-z-]+$ && " $SKIP_CODES " == *" $code "* ]] ||
+    die "a skipped step needs one of these codes, then an optional note: ${SKIP_CODES// /, }; such as keel run step $n skip not-applicable \"no UI change\"" ;;
+  *) die "$usage" ;;
+  esac
+  dir=$(held_run_dir "") || exit 1
+  count=$(jq '.steps | length' "$dir/status.json")
+  ((n >= 1 && n <= count)) || die "the run has steps 1 to $count"
+  [[ "$next" == false ]] || ((n < count)) || die "step $n is the last, so there is no step for --next to start"
+  # A step being worked on is the current one; finishing or skipping it moves
+  # current to the first step still open. Touching a paused run resumes it.
+  # Setting a step to doing closes any other step's open attempt and opens one
+  # on this step, unless it already has one open; done and skip close it.
+  run_update "$dir" "$ATTEMPTS_JQ"'
+    def start($k):
+      .steps |= (to_entries | map(if .key == $k then .value else .value | close_attempt("left") end))
+      | (if (.steps[$k].attempts | length) > 0 and .steps[$k].attempts[-1].ended_at == null then .
+         else .steps[$k].attempts = .steps[$k].attempts + [{started_at: $now, ended_at: null, state: "doing"}] end)
+      | .steps[$k].state = "doing" | .steps[$k].skip_code = null | .steps[$k].reason = null
+      | .current = $k + 1;
+    (if $s == "doing" then start($i)
+     else .steps[$i] |= close_attempt(if $s == "skip" then "skipped" else "done" end)
+       | .steps[$i].state = (if $s == "skip" then "skipped" else $s end)
+       | .steps[$i].skip_code = (if $s == "skip" then $c else null end)
+       | .steps[$i].reason = (if $s == "skip" and $r != "" then $r else null end)
+       | .current = ([.steps | to_entries[] | select(.value.state == "pending" or .value.state == "doing") | .key + 1] | first) end)
+    | .state = "active"
+    | if $next then start($i + 1) else . end' \
+    --argjson i "$((n - 1))" --arg s "$state" --arg c "$code" --arg r "$reason" --argjson next "$next"
+  if [[ "$state" == skip ]]; then
+    log_row "$dir" "skipped step $n" "$code${reason:+: $reason}" "$(jq -r ".steps[$((n - 1))].title" "$dir/status.json")" "skipped" yes
+  fi
+}
+
+# Moves a run's folder to the archive, ended, so status no longer lists it.
+run_archive() { # run_archive <run dir> <state> <note>
+  local dir="$1" state="$2" note="$3" started dest
+  run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("ended") | .state = $s | .note = (if $n == "" then null else $n end) | .ended_at = .updated_at' \
+    --arg s "$state" --arg n "$note"
+  started=$(jq -r .started_at "$dir/status.json")
+  dest="$RUNS_DIR/archive/$(basename "$dir")/$started"
+  # Two runs can start in the same second, as with --replace; neither archive
+  # may overwrite the other.
+  while [[ -e "$dest" ]]; do dest="$dest+"; done
+  mkdir -p "$(dirname "$dest")"
+  mv "$dir" "$dest"
+}
+
+run_stop() {
+  local state="${1:-}" note="" tree="" dir run_tree head done_cmd out code
+  case "$state" in
+  done | stopped | failed) shift ;;
+  *) die "usage: keel run stop done|stopped|failed [--note <text>] [--tree <path>]" ;;
+  esac
+  while (($#)); do
+    case "$1" in
+    --note) note="${2:-}" && shift 2 ;;
+    --tree) tree="${2:-}" && shift 2 ;;
+    *) die "usage: keel run stop done|stopped|failed [--note <text>] [--tree <path>]" ;;
+    esac
+  done
+  dir=$(held_run_dir "$tree" any) || exit 1
+  # A contracted run is done only when its done check has passed on the code
+  # as it stands. With no pass recorded at HEAD, keel runs the check itself and
+  # records it as the Stop hook does, so a run that lands a PR can end the
+  # moment it merges; the agent still cannot declare it done.
+  if [[ "$state" == "done" && "$(jq -r '.contract_hash // ""' "$dir/status.json")" != "" ]]; then
+    run_tree=$(jq -r .tree "$dir/status.json")
+    head=$(git -C "$run_tree" rev-parse HEAD 2>/dev/null || true)
+    if ! jq -e --arg head "$head" '.done_check.passed == true and .done_check.head == $head' "$dir/status.json" >/dev/null; then
+      ! contract_changed "$dir" || die "this run's contract changed after it started, so its done check was not run and it is not done: put the contract back as approved, or stop the run as stopped or failed"
+      done_cmd=$(contract_field "$dir/contract.md" "done")
+      out=$(run_done_check "$run_tree" "$done_cmd")
+      code=$(head -1 <<<"$out")
+      out=$(tail -n +2 <<<"$out")
+      run_update "$dir" '.done_check = {exit: $code, passed: ($code == 0), head: $head, at: $now, tail: $tail}' \
+        --argjson code "$code" --arg head "$head" --arg tail "$out"
+      if [[ "$code" != 0 ]]; then
+        log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "fail, exit $code" yes
+        die "this run's done check \`$done_cmd\` fails at HEAD (exit $code), so it is not done: keep going, or stop the run as stopped or failed${out:+
+$out}"
+      fi
+      log_row "$dir" "done check" "keel run stop done runs it when no pass is recorded at HEAD" "$done_cmd" "pass" ""
+    fi
+  fi
+  run_archive "$dir" "$state" "$note"
+  echo "run $state; archived"
+}
+
+# Returning a tree does not stop its run, so a tree leased again can still list
+# the last lease's run, which would hold it. `keel provision`, which treehouse
+# runs on every new lease, archives that run first: an active or paused one as
+# stopped, one that already ended keeping its state. Only that command does
+# this, never provision(), which `keel review tree` also runs on a reused tree
+# whose run may be live. The archive runs in a subshell with errexit on, outside
+# any || or if, where bash would turn errexit off: a failed status update then
+# stops before the folder moves, so no run reaches the archive still active.
+# A failure is reported, never fatal, so provisioning goes on.
+end_leftover_run() { # end_leftover_run <dir>
+  local tree dir why rc
+  tree=$(tree_of "$1" 2>/dev/null) || return 0
+  dir=$(run_dir "$tree")
+  [[ -f "$dir/status.json" ]] || return 0
+  set +e
+  why=$({
+    set -e
+    state=$(jq -r .state "$dir/status.json")
+    if [[ "$state" == active || "$state" == paused ]]; then state=stopped; fi
+    run_archive "$dir" "$state" "tree leased again"
+  } 2>&1 >/dev/null)
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    # The last thing said, on one line: die's own line, or the tool's that failed.
+    why=$(awk 'NF {sub(/^keel: /, ""); last = $0} END {print last}' <<<"$why")
+    echo "keel: could not end the run left in $tree: ${why:-exit $rc}" >&2
+  fi
+  return 0
+}
+
+# Pauses the run; a resume note on stdin, when given, goes into its folder.
+run_pause() {
+  local dir
+  dir=$(held_run_dir "") || exit 1
+  if [[ ! -t 0 ]]; then
+    cat >"$dir/resume.md.tmp" && mv -f "$dir/resume.md.tmp" "$dir/resume.md"
+    [[ -s "$dir/resume.md" ]] || rm -f "$dir/resume.md"
+  fi
+  run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("paused") | .state = "paused"'
+  echo "run paused; folder $dir"
+}
+
+run() {
+  local verb="${1:-}"
+  shift || true
+  mkdir -p "$RUNS_DIR"
+  case "$verb" in
+  start) run_start "$@" ;;
+  step) run_step "$@" ;;
+  stop) run_stop "$@" ;;
+  pause) run_pause "$@" ;;
+  decide) run_decide "$@" ;;
+  issue) run_issue "$@" ;;
+  dir) held_run_dir "${1:-}" any ;;
+  *) die "usage: keel run start|step|stop|pause|decide|issue|dir ..." ;;
+  esac
+}
+
+# Prints every run not yet archived, or the one for path, as a JSON array: an
+# active or paused run, or one that gave up or ran out of budget, which stays
+# listed for its Attention until `keel run stop` archives it.
+# Reads files only, never git or treehouse, so treetop can poll it: staleness
+# comes from the cache `keel sweep` refreshes.
+status() {
+  local json=0 path=""
+  while (($#)); do
+    case "$1" in
+    --json) json=1 && shift ;;
+    *) path="$1" && shift ;;
+    esac
+  done
+  [[ "$json" == 1 ]] || die "usage: keel status --json [path]"
+  local files=("$RUNS_DIR"/*/status.json)
+  if [[ ! -e "${files[0]}" ]]; then
+    echo "[]"
+    return
+  fi
+  if [[ -n "$path" ]]; then
+    path=$(cd "$path" 2>/dev/null && pwd -P) || die "no such directory: $path"
+  fi
+  [[ -f "$STALE_FILE" ]] || STALE_FILE=/dev/null
+  jq -n --arg path "$path" --rawfile stale "$STALE_FILE" '
+    ($stale | split("\n") | map(select(. != ""))) as $stale
+    | [inputs
+       | .stale = (.state == "active" and (.tree as $t | $stale | index($t) != null))
+       | .stage = (if .current == null then null else .steps[.current - 1].stage end)
+       | .issues = (.issues // [])
+       | select(.tree as $t | $path == "" or $path == $t or ($path | startswith($t + "/")))]' \
+    "${files[@]}"
+}
+
+# Rewrites the stale cache for this pool: an active run is stale when its tree
+# is leased with no live process in it, which treehouse records.
+refresh_stale() {
+  local pool kept
+  pool=$(treehouse status --json 2>/dev/null) || return 0
+  mkdir -p "$(dirname "$STALE_FILE")"
+  touch "$STALE_FILE"
+  kept=$(grep -vxFf <(jq -r '.[].path' <<<"$pool") "$STALE_FILE" || true)
+  {
+    [[ -n "$kept" ]] && echo "$kept"
+    jq -r '.[] | select(.status == "leased" and (.processes | length == 0)) | .path' <<<"$pool" |
+      while IFS= read -r p; do
+        if [[ "$(jq -r .state "$(run_dir "$p")/status.json" 2>/dev/null)" == active ]]; then echo "$p"; fi
+      done
+  } | write_atomic "$STALE_FILE"
+}
+
+# Contracts: a run started with a contract is held to its done check by the
+# Stop hook, logs its decisions to decisions.tsv, and counts what needs the
+# user's attention. trust/contract.md is the template.
+
+# Prints the value of one `key:` line from the contract's header block, the
+# lines before the first blank one.
+contract_field() { # contract_field <file> <key>
+  awk -v k="$2" '
+    /^[[:space:]]*$/ { exit }
+    index($0, k ":") == 1 { sub("^" k ":[[:space:]]*", ""); print; exit }
+  ' "$1"
+}
+
+# Whether the run's contract no longer matches the hash recorded when the run
+# started, in which case none of its grants hold.
+contract_changed() { # contract_changed <run dir>
+  [[ "$(sha256sum "$1/contract.md" | cut -d' ' -f1)" != "$(jq -r .contract_hash "$1/status.json")" ]]
+}
+
+# A budget such as 4h, 90m, 1h30m or 45s, in seconds.
+budget_seconds() {
+  local b="$1" total=0 n u
+  [[ "$b" =~ ^([0-9]+[hms])+$ ]] || return 1
+  while [[ "$b" =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    n=${BASH_REMATCH[1]} u=${BASH_REMATCH[2]} b=${BASH_REMATCH[3]}
+    case "$u" in
+    h) total=$((total + n * 3600)) ;;
+    m) total=$((total + n * 60)) ;;
+    s) total=$((total + n)) ;;
+    esac
+  done
+  echo "$total"
+}
+
+# Checks a contract and prints its done command, or dies saying what is wrong.
+contract_check() {
+  local file="$1" done_cmd budget grants g
+  [[ -f "$file" ]] || die "no such contract: $file"
+  done_cmd=$(contract_field "$file" "done")
+  [[ -n "$done_cmd" ]] || die "the contract has no done: line; it needs a command whose exit 0 means done"
+  budget=$(contract_field "$file" budget)
+  if [[ -n "$budget" ]]; then
+    budget_seconds "$budget" >/dev/null || die "budget: $budget is not a duration such as 4h, 90m or 1h30m"
+  fi
+  grants=$(contract_field "$file" grants)
+  for g in ${grants//,/ }; do
+    case "$g" in
+    none | commit | push | draft-pr | pr | queue | merge) ;;
+    *) die "grants: $g is not none, or one of commit, push, draft-pr, pr, queue, merge" ;;
+    esac
+  done
+  case "$(contract_field "$file" lands)" in
+  "" | true) ;;
+  *) die "lands: $(contract_field "$file" lands) is not true; leave the line out when the done check does not wait on a PR landing" ;;
+  esac
+  echo "$done_cmd"
+}
+
+# Whether the run's contract says its done check measures a PR landing, such
+# as `keel pr wait --for 0`, or its being ready, which fails by design until then.
+contract_lands() { # contract_lands <contract file>
+  [[ "$(contract_field "$1" lands)" == true ]]
+}
+
+# In a contracted run holding the tree, hands the step back with exit 2 unless
+# the contract grants it and is unchanged since the run started, as keel queue
+# and keel merge need. Outside a contracted run it does nothing.
+need_grant() { # need_grant <tree> <grant>
+  local dir g
+  in_contracted_run "$1" || return 0
+  dir=$(run_dir "$1")
+  ! contract_changed "$dir" || merge_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
+  for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != "$2" ]] || return 0; done
+  merge_ask "the run's contract does not grant \`$2\`"
+}
+
+# Whether a contracted run holds the tree.
+in_contracted_run() { # in_contracted_run <tree>
+  run_holding "$1" >/dev/null && [[ -f "$(run_dir "$1")/contract.md" ]]
+}
+
+# Hands the step back with exit 2 unless local HEAD is the PR's head and keel
+# verdict passes for it, since the verdict is for local HEAD's code.
+need_verified_head() { # need_verified_head <tree> <PR head oid> <command to run again>
+  local out
+  [[ "$(git -C "$1" rev-parse HEAD)" == "$2" ]] || merge_ask "local HEAD is not the PR's head, ${2:0:12}: check it out, then /keel:verify"
+  if ! out=$(cd "$1" && verdict 2>&1); then
+    merge_fact verdict "$(jq -Rs . <<<"$out")"
+    merge_ask "no passing verdict at the PR's head: run /keel:verify, then $3 again"
+  fi
+}
+
+# Runs the done command from the tree's root with a timeout; prints its exit
+# code on the first line and the last 40 lines of its output after it.
+run_done_check() { # run_done_check <tree> <command> [timeout in seconds]
+  local out code=0
+  out=$(cd "$1" && timeout "${3:-${KEEL_DONE_TIMEOUT:-600}}" bash -c "$2" 2>&1) || code=$?
+  echo "$code"
+  tail -n 40 <<<"$out"
+}
+
+# One row in the run's decisions.tsv: time, step, decision, why, evidence,
+# result, attention. Tabs and newlines in a field become spaces, so a row
+# stays a row. The attention count in status.json follows the flagged rows.
+log_row() { # log_row <run dir> <decision> <why> <evidence> <result> <attention: yes|"">
+  local dir="$1" step
+  step=$(jq -r '.current // ""' "$dir/status.json")
+  {
+    printf '%s' "$(now)"
+    printf '\t%s' "$step" "${2//[$'\t\n']/ }" "${3//[$'\t\n']/ }" "${4//[$'\t\n']/ }" "${5//[$'\t\n']/ }" "$6"
+    printf '\n'
+  } >>"$dir/decisions.tsv"
+  run_update "$dir" '.attention = $n' --argjson n "$(awk -F'\t' '$7 == "yes"' "$dir/decisions.tsv" | wc -l)"
+}
+
+run_decide() {
+  local decision="${1:-}" why="" evidence="" result="" attention="" dir
+  [[ -n "$decision" && "$decision" != --* ]] || die 'usage: keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]'
+  shift
+  while (($#)); do
+    case "$1" in
+    --why) why="${2:-}" && shift 2 ;;
+    --evidence) evidence="${2:-}" && shift 2 ;;
+    --result) result="${2:-}" && shift 2 ;;
+    --attention) attention=yes && shift ;;
+    *) die 'usage: keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]' ;;
+    esac
+  done
+  [[ -n "$why" && -n "$evidence" ]] || die "a decision needs --why and --evidence"
+  dir=$(held_run_dir "") || exit 1
+  log_row "$dir" "$decision" "$why" "$evidence" "$result" "$attention"
+}
+
+# The Stop hook. For an active run with a contract in the session's tree, the
+# turn ends only once the done check passes, the agent has written giveup.md,
+# or the budget is spent; otherwise it is blocked with the failing output. A
+# contract changed since the run started is never run.
+hook_stop() {
+  local input cwd tree dir done_cmd code out tail budget started elapsed why
+  input=$(cat)
+  cwd=$(jq -r .cwd <<<"$input")
+  tree=$(tree_of "$cwd" 2>/dev/null) || return 0
+  dir=$(run_dir "$tree")
+  [[ -f "$dir/contract.md" && -f "$dir/status.json" ]] || return 0
+  [[ "$(jq -r .state "$dir/status.json")" == active ]] || return 0
+
+  if contract_changed "$dir"; then
+    log_row "$dir" "contract changed mid-run" "its hash no longer matches the one recorded at start" "$dir/contract.md" "blocked; done check not run" yes
+    jq -n --arg r "The run's contract at $dir/contract.md changed after the run started, so its done check was not run. Put the contract back as it was approved, or stop and ask for a new run." \
+      '{decision: "block", reason: $r}'
+    return 0
+  fi
+
+  done_cmd=$(contract_field "$dir/contract.md" "done")
+  out=$(run_done_check "$tree" "$done_cmd")
+  code=$(head -1 <<<"$out")
+  tail=$(tail -n +2 <<<"$out")
+  run_update "$dir" '.done_check = {exit: $code, passed: ($code == 0), head: $head, at: $now, tail: $tail}' \
+    --argjson code "$code" --arg head "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" --arg tail "$tail"
+  if [[ "$code" == 0 ]]; then
+    log_row "$dir" "done check" "the Stop hook runs it before the turn ends" "$done_cmd" "pass" ""
+    return 0
+  fi
+  log_row "$dir" "done check" "the Stop hook runs it before the turn ends" "$done_cmd" "fail, exit $code" yes
+
+  if [[ -f "$dir/giveup.md" ]]; then
+    log_row "$dir" "gave up" "$(head -c 300 "$dir/giveup.md")" "$dir/giveup.md" "stopped" yes
+    run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("ended") | .state = "stopped" | .reason = "gave up"'
+    return 0
+  fi
+  budget=$(contract_field "$dir/contract.md" budget)
+  if [[ -n "$budget" ]]; then
+    started=$(date -d "$(jq -r .started_at "$dir/status.json")" +%s)
+    elapsed=$(($(date +%s) - started))
+    if ((elapsed >= $(budget_seconds "$budget"))); then
+      # A run that lands a PR reports instead of writing a give-up file.
+      if contract_lands "$dir/contract.md"; then
+        why="Report where it got to and why the PR has not merged, or become ready when that is what the done check waits for."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; a report asked for" yes
+      else
+        why="Write $dir/giveup.md saying where it got to and why it is stuck."
+        log_row "$dir" "budget spent" "$budget passed with the done check still failing" "$done_cmd" "failed; giveup.md asked for" yes
+      fi
+      run_update "$dir" "$ATTEMPTS_JQ"' close_attempts("ended") | .state = "failed" | .reason = "budget"'
+      jq -n --arg r "The run's budget of $budget is spent and the done check still fails, so the run has failed. $why" \
+        '{systemMessage: $r}'
+      return 0
+    fi
+    # Shown with every block, so the run can pace itself before the budget ends it.
+    tail+=$'\n\n'"$((elapsed / 60)) minutes of the run's $budget budget have passed."
+  fi
+  # A run that lands a PR waits for the merge in a call of its own, and ends on
+  # a critical stop with `keel run stop stopped`, not a give-up file.
+  if contract_lands "$dir/contract.md"; then
+    jq -n --arg r "The done check \`$done_cmd\` fails (exit $code), since the PR has not merged, or is not ready when that is what it waits for: $tail
+
+Wait for it with \`keel pr wait\` in a Bash call of its own, rather than ending the turn, or on a critical stop log it with \`keel run decide ... --attention\` and end the run with \`keel run stop stopped --note <why>\`." '{decision: "block", reason: $r}'
+    return 0
+  fi
+  jq -n --arg r "The done check \`$done_cmd\` fails (exit $code): $tail
+
+Keep going, or write $dir/giveup.md saying why you are stuck." '{decision: "block", reason: $r}'
+}
+
+# PostToolUse on SubagentHandback: a keel-verifier that returns its report
+# through a handback has its verdict recorded from the report itself, as the
+# tool call carries it. Reading it from the verifier's transcript at
+# SubagentStop races the transcript's write, which lands after that hook fires.
+hook_handback() {
+  local input
+  input=$(cat)
+  is_verifier "$(jq -r '.agent_type // ""' <<<"$input")" || return 0
+  record_verdict "$(jq -r .cwd <<<"$input")" "$(jq -r '.tool_input.message // ""' <<<"$input")" "$(jq -r '.agent_id // ""' <<<"$input")"
+}
+
+# Records a keel-verifier's verdict for the tree at $1, from its report: the
+# line `VERDICT: pass` or `VERDICT: fail`, its findings after it. Only the
+# verifier's own hooks write the verdict, so the session that did the work
+# never records its own pass. It goes to $VERDICTS_DIR for every tree, where
+# `keel verdict` reads it, and into the run as well when an active run holds
+# the tree.
+# A message without the line is a verifier pausing, or writing after its
+# verdict: the first one an agent stops on records a provisional fail, so a
+# verifier that never states a verdict still fails, and later ones record
+# nothing. A stated verdict always records, and readers of the history take
+# each agent's last stated row over its provisional one.
+record_verdict() { # record_verdict <cwd> <report> [<agent id>]
+  local tree dir verdict findings code at run category=null branch provisional=false agent="${3:-}" evidence
+  tree=$(tree_of "$1" 2>/dev/null) || return 0
+  code=$(git -C "$tree" rev-parse 'HEAD^{tree}' 2>/dev/null) || return 0
+  branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  verdict=$(grep -oE '^VERDICT: (pass|fail)[[:space:]]*$' <<<"$2" | tail -1 | cut -d' ' -f2 | tr -d '[:space:]' || true)
+  findings=$(sed -n '/^VERDICT: /,$p' <<<"$2" | tail -n +2 | grep -v '^CATEGORY: ' | head -c 4000 || true)
+  if [[ -z "$verdict" ]]; then
+    if [[ -n "$agent" && -f "$STATE_DIR/verdicts.jsonl" ]] &&
+      [[ "$(jq -nR --arg a "$agent" 'any(inputs | fromjson? | objects; .agent_id == $a)' "$STATE_DIR/verdicts.jsonl")" == true ]]; then
+      return 0
+    fi
+    verdict=fail
+    provisional=true
+    findings="the verifier ended without a VERDICT line"
+  fi
+  # Why a fail failed, for keel stats to count; a missing or unknown category
+  # records unknown and never changes the verdict.
+  if [[ "$verdict" == fail ]]; then
+    category=$(grep -oE '^CATEGORY: (behaviour|done-check|suite|lint|uncommitted|other)[[:space:]]*$' <<<"$2" |
+      tail -1 | cut -d' ' -f2 | tr -d '[:space:]' || true)
+    category=$(jq -cn --arg c "${category:-unknown}" '$c')
+  fi
+  at=$(now)
+  mkdir -p "$VERDICTS_DIR"
+  jq -n --arg v "$verdict" --arg t "$code" --arg p "$tree" --arg now "$at" --arg f "$findings" --arg a "$agent" \
+    '{verdict: $v, tree: $t, path: $p, at: $now, findings: $f, agent_id: (if $a == "" then null else $a end)}' |
+    write_atomic "$VERDICTS_DIR/$(tree_key "$tree").json"
+  # The per-tree file holds only the last verdict; the history keeps every
+  # one, so the rounds a change took before it passed can be counted.
+  dir=$(run_dir "$tree")
+  run='{}'
+  [[ "$(jq -r .state "$dir/status.json" 2>/dev/null)" == active ]] &&
+    run=$(jq -c '{run_started_at: .started_at, playbook, step: .current}' "$dir/status.json")
+  jq -cn --arg v "$verdict" --argjson c "$category" --arg t "$code" --arg p "$tree" --arg b "$branch" --arg now "$at" --argjson run "$run" \
+    --arg a "$agent" --argjson pr "$provisional" \
+    '{at: $now, verdict: $v, category: $c, tree: $t, path: $p, branch: (if $b == "" then null else $b end),
+      agent_id: (if $a == "" then null else $a end), provisional: $pr,
+      run_started_at: null, playbook: null, step: null} + $run' >>"$STATE_DIR/verdicts.jsonl"
+  [[ "$run" != '{}' ]] || return 0
+  run_update "$dir" '.verifier = {verdict: $v, tree: $t, at: $now, findings: $f}' \
+    --arg v "$verdict" --arg t "$code" --arg f "$findings"
+  evidence="HEAD^{tree} ${code:0:12}${agent:+ agent $agent}"
+  if [[ "$provisional" == true ]]; then
+    log_row "$dir" "verifier: fail" "a keel-verifier stopped without a VERDICT line; a verdict it states later replaces this" "$evidence" "provisional fail" ""
+  else
+    log_row "$dir" "verifier: $verdict" "a fresh keel-verifier ran the checks" "$evidence" "$verdict" "$([[ "$verdict" == pass ]] || echo yes)"
+  fi
+}
+
+# Prints the last verdict recorded for the tree holding the current
+# directory, and passes only when it is a pass on the code at HEAD. /keel:ship
+# reads this instead of the session's account of the verifier's reply.
+verdict() { # verdict [--json]
+  local tree file code
+  tree=$(tree_of "$PWD")
+  file="$VERDICTS_DIR/$(tree_key "$tree").json"
+  [[ -f "$file" ]] || die "no verifier has judged $tree: run /keel:verify"
+  if [[ "${1:-}" == "--json" ]]; then
+    cat "$file"
+    return
+  fi
+  code=$(git -C "$tree" rev-parse 'HEAD^{tree}')
+  jq -r '.verdict, "judged \(.tree[0:12]) at \(.at)", (.findings | select(. != ""))' "$file"
+  if [[ "$(jq -r .tree "$file")" != "$code" ]]; then
+    die "the code changed since: HEAD is now ${code:0:12}; /keel:verify again"
+  fi
+  [[ "$(jq -r .verdict "$file")" == pass ]] && return 0
+  # The failed rounds since this branch last passed, so /keel:verify knows when to stop.
+  # A detached HEAD has no branch to count on; a line that does not parse is
+  # skipped, as keel stats skips it, rather than zeroing the count.
+  # Each verifier is one round, at its last stated row, else its provisional
+  # one; a row with no agent_id, written before rows had one, is its own round.
+  local branch rounds=0
+  branch=$(git -C "$tree" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  if [[ -n "$branch" && -f "$STATE_DIR/verdicts.jsonl" ]]; then
+    rounds=$(jq -nR --arg p "$tree" --arg b "$branch" '
+      [inputs | fromjson? | objects | select(.path == $p and .branch == $b)] | to_entries
+      | group_by(if .value.agent_id then [0, .value.agent_id] else [1, .key] end)
+      | map((map(select(.value.provisional != true)) | last) // last) | sort_by(.key) | map(.value) | reverse
+      | (map(.verdict == "pass") | index(true)) // length' "$STATE_DIR/verdicts.jsonl")
+  fi
+  if ((rounds >= 3)); then
+    die "the verifier failed this code, failed round $rounds of 3 on $branch: stop and put the open findings to the user"
+  fi
+  ((rounds > 0)) || die "the verifier failed this code: fix each finding, then /keel:verify again"
+  die "the verifier failed this code, failed round $rounds of 3 on $branch: fix each finding, then /keel:verify again"
+}
+
+# `keel merge <squash|commit> [n]` is /keel:merge's clear path as code: the user
+# names the method, and the PR is n, else the current branch's. It checks the
+# PR is ready, that GitHub allows the method, and that no PR from the same head
+# goes to another branch, then merges pinned to the head it checked. Anything
+# else exits 2 with a reason and the facts gathered, for the agent to take to
+# the user; exit 1 is a call that broke. It never guesses: a state it does not
+# recognise is exit 2.
+MERGE_FACTS='{}'
+
+# Each keel script a step calls, such as run, linear, verdict, stack and merge,
+# appends one line per call to events.jsonl: what it was asked, how it exited,
+# why, how long it took, and the run and step it ran in, so what each script
+# settles can be counted. Hooks and polled commands, such as status, do not log.
+# Writing the line never changes the script's own exit code or output.
+EVENT_REASON=""
+
+event_start() { # event_start <cmd> [args...]: logs the call when the script exits
+  EVENT_CMD="$1"
+  shift
+  # NUL-separated, since jq reads an argument such as --playbook as its own option.
+  EVENT_ARGS='[]'
+  if (($#)); then
+    EVENT_ARGS=$(printf '%s\0' "$@" | jq -Rsc 'split("\u0000")[:-1]' 2>/dev/null) || EVENT_ARGS='[]'
+  fi
+  EVENT_T0=$(date +%s%3N)
+  trap 'event_log $?' EXIT
+}
+
+event_log() { # event_log <exit code>
+  local code="$1" tree dir run='{}'
+  {
+    tree=$(tree_of "$PWD")
+    dir=$(run_dir "$tree")
+    [[ "$(jq -r .state "$dir/status.json" 2>/dev/null)" == active ]] &&
+      run=$(jq -c '{playbook, step: .current}' "$dir/status.json")
+    mkdir -p "$STATE_DIR"
+    jq -cn --arg at "$(now)" --arg cmd "$EVENT_CMD" --argjson args "$EVENT_ARGS" --argjson exit "$code" \
+      --arg reason "$EVENT_REASON" --argjson ms "$(($(date +%s%3N) - EVENT_T0))" --arg tree "$tree" --argjson run "$run" \
+      '{at: $at, cmd: $cmd, args: $args, exit: $exit, reason: (if $reason == "" then null else $reason end),
+        ms: $ms, tree: $tree, playbook: null, step: null} + $run' >>"$STATE_DIR/events.jsonl"
+  } 2>/dev/null || true
+}
+
+# A verifier opens by rebuilding the same facts every round, so verify-brief
+# gathers them once: facts and raw output only, never a judgement. It runs the
+# contract's done check, then the repo config's checks.fast and checks.select,
+# with {base} filled in and KEEL_BASE and KEEL_MERGE_BASE exported, so a
+# repository's own selectors scope them to the diff; checks.gate starts a stack,
+# so it is only named. A check's result is cached by the code it ran on,
+# HEAD^{tree}, and a dirty tree is never cached, since that key does not cover
+# uncommitted files. Each check gets BRIEF_TIMEOUT seconds, so all three fit in
+# the verifier's 600000 ms Bash call; the test suite lowers it with
+# KEEL_BRIEF_TIMEOUT rather than wait minutes for one to time out.
+BRIEF_TIMEOUT=${KEEL_BRIEF_TIMEOUT:-180}
+BRIEF_SUMMARY=()
+
+verify_brief() {
+  local tree code dirty base qbase fast select gate ref dir done_cmd merge_base="" merge_ref=""
+  tree=$(tree_of "$PWD")
+  code=$(git -C "$tree" rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null) || die "$tree has no commit to verify"
+  dirty=$(git -C "$tree" status --porcelain)
+  base=$(config_get branches.base "$tree") || exit 1
+  fast=$(config_get checks.fast "$tree") || exit 1
+  select=$(config_get checks.select "$tree") || exit 1
+  gate=$(config_get checks.gate "$tree") || exit 1
+  ref=""
+  if [[ -n "$base" ]] && git -C "$tree" rev-parse --verify --quiet "origin/$base^{commit}" >/dev/null; then
+    ref="origin/$base"
+  fi
+  for merge_ref in ${base:+"origin/$base" "$base"}; do
+    merge_base=$(git -C "$tree" merge-base HEAD "$merge_ref" 2>/dev/null) && break
+  done
+  export KEEL_BASE="$base" KEEL_MERGE_BASE="$merge_base"
+  # The base can come from origin's default branch, so it is quoted before it
+  # goes into a command bash runs.
+  qbase=$(printf '%q' "$base")
+  echo "tree: $tree"
+  echo "HEAD: $(git -C "$tree" rev-parse --short=12 HEAD), code ${code:0:12}"
+  if [[ -n "$ref" ]]; then
+    echo "base: $base"
+    echo "commits ($ref..HEAD):"
+    git -C "$tree" log --oneline "$ref..HEAD" | sed 's/^/  /'
+    echo "diff stat ($ref...HEAD):"
+    git -C "$tree" diff --stat "$ref...HEAD" 2>/dev/null | sed 's/^/  /' || echo "  no history shared with $ref, so no diff against it"
+  else
+    echo "base: unknown"
+  fi
+  if [[ -n "$merge_base" ]]; then
+    echo "merge base: ${merge_base:0:12}, of HEAD and $merge_ref"
+  else
+    echo "merge base: none, since no origin/<base> or local base ref shares history with HEAD; KEEL_MERGE_BASE is empty"
+  fi
+  if [[ -n "$dirty" ]]; then
+    echo "uncommitted, so no check below is cached:"
+    echo "  ${dirty//$'\n'/$'\n'  }"
+  else
+    echo "uncommitted: none"
+  fi
+  done_cmd=""
+  dir=$(run_dir "$tree")
+  if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then
+    done_cmd=$(contract_field "$dir/contract.md" "done")
+  fi
+  if [[ -n "$done_cmd" ]] && contract_lands "$dir/contract.md"; then
+    # It reads GitHub, not the code, so it is neither run nor cached here.
+    echo "done check: $done_cmd"
+    echo "  not run: the contract says lands: true, so this check reads the PR on GitHub, passing only once the PR merges, or is ready when the check waits for that, and fails until then by design."
+    echo "  Its failing is not a finding: judge the change against the issue's acceptance."
+    BRIEF_SUMMARY+=("done check: not run, since the contract lands a PR")
+  elif [[ -n "$done_cmd" ]]; then
+    brief_check "done check" "$done_cmd" "$tree" "$code" "$dirty"
+  else
+    echo "done check: none"
+  fi
+  if [[ -n "$fast" ]]; then
+    brief_check checks.fast "${fast//'{base}'/"$qbase"}" "$tree" "$code" "$dirty"
+  else
+    echo "checks.fast: none; the repo config sets none"
+  fi
+  if [[ -n "$select" ]]; then
+    brief_check checks.select "${select//'{base}'/"$qbase"}" "$tree" "$code" "$dirty"
+  else
+    echo "checks.select: none; the repo config sets none"
+  fi
+  if [[ -n "$gate" ]]; then
+    echo "checks.gate: ${gate//'{base}'/"$qbase"}"
+    echo "  not run here, since it starts a stack: the verifier runs it once the change is visible"
+  else
+    echo "checks.gate: none; the repo config sets none"
+  fi
+  if ((${#BRIEF_SUMMARY[@]})); then
+    echo "checks run:"
+    printf '  %s\n' "${BRIEF_SUMMARY[@]}"
+  else
+    echo "checks run: none"
+  fi
+}
+
+# A check that times out exits 124 and is never cached, so the next brief tries
+# it again; until then the verifier runs it itself. The key covers the base and
+# merge base a check is given as well as the code and the command, since a
+# diff-scoped check on the same code picks differently against another base.
+brief_check() { # brief_check <label> <command> <tree> <code> <dirty>
+  local file result at code out status short
+  file="$STATE_DIR/verify-brief/$(tree_key "$3")/$(printf '%s\n%s\n%s\n%s' "$4" "$KEEL_BASE" "$KEEL_MERGE_BASE" "$2" | sha256sum | cut -c1-32).json"
+  echo "$1: $2"
+  if [[ -z "$5" && -f "$file" ]] && at=$(jq -er .at "$file" 2>/dev/null); then
+    code=$(jq -r .exit "$file")
+    out=$(jq -r .out "$file")
+    short=cached
+    status="cached from $at on this code"
+  else
+    result=$(run_done_check "$3" "$2" "$BRIEF_TIMEOUT")
+    code=$(head -1 <<<"$result")
+    out=$(tail -n +2 <<<"$result")
+    if ((code == 124)); then
+      short="timed out"
+      status="timed out after ${BRIEF_TIMEOUT}s, so the verifier runs it itself"
+    else
+      short="ran now"
+      status="ran now"
+      if [[ -z "$5" ]]; then
+        mkdir -p "$(dirname "$file")"
+        jq -n --arg at "$(now)" --argjson exit "$code" --arg out "$out" '{at: $at, exit: $exit, out: $out}' | write_atomic "$file"
+      fi
+    fi
+  fi
+  echo "  exit $code, $status"
+  BRIEF_SUMMARY+=("$1: exit $code, $short")
+  [[ -z "$out" ]] || echo "  ${out//$'\n'/$'\n'  }"
+}
+
+# keel ship does /keel:ship's fixed steps, so the agent writes only the message and
+# the PR body: commit exactly the named files, then for push and pr the verdict
+# gate, the push and the PR. Each git and gh command goes through git-guard
+# first, so it is held to the same rules as the agent's own commands, and a
+# state it cannot settle exits 2 with why, as keel merge does.
+SHIP_FACTS='{}'
+
+ship_fact() { # ship_fact <key> <json>
+  SHIP_FACTS=$(jq -c --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$SHIP_FACTS")
+}
+
+ship_ask() { # ship_ask <reason>: hands the ship to the agent, saying first what it already did
+  local why
+  why=$(jq -r --arg r "$1" '(if .committed then "committed \(.committed)\(if .pushed then " and pushed it" else "" end); "
+    elif .pushed then "pushed \(.head); " else "" end) + $r' <<<"$SHIP_FACTS")
+  EVENT_REASON="$why"
+  jq -n --arg r "$why" --argjson f "$SHIP_FACTS" '{result: "ask", reason: $r} + $f'
+  exit 2
+}
+
+# keel's own commands reach git-guard as Claude Code's would, as a PreToolUse
+# event. An origin, which Claude Code's hook input never carries, marks the one
+# command keel queue posts, so only its merge queue rule lets it through.
+guard_why() { # guard_why <tree> <command> [origin]: git-guard's reason for refusing the command, empty when it lets it through
+  local out
+  out=$(jq -n --arg c "$2" --arg d "$1" --arg o "${3:-}" \
+    '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d}
+      + (if $o == "" then {} else {keel_origin: $o} end)' | hook_git_guard) || return 1
+  jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out"
+}
+
+ship_guard() { # ship_guard <tree> <command...>: asks git-guard about the command keel ship is about to run
+  local why
+  why=$(guard_why "$1" "$(printf '%q ' "${@:2}")") || die "git-guard failed on: ${*:2}"
+  [[ -z "$why" ]] || ship_ask "git-guard refused \`${*:2}\`: $why"
+}
+
+# An after-command runs once the push or the PR it follows has landed, so it
+# can never undo either: its result goes into the facts and keel ship still
+# succeeds. git-guard sees the command as it will run, and a refusal, or a
+# git-guard that fails, runs nothing. Inside a contracted run only the `pr`
+# grant covers one, so in a run without it it is only reported.
+AFTER_TIMEOUT=120
+
+ship_after() { # ship_after <push|pr> <command> <PR number> <tree> <skip: true in a contracted run without `pr`>
+  local cmd why result entry
+  cmd=${2//'{pr}'/"$(printf '%q' "$3")"}
+  entry=$(jq -cn --arg on "$1" --arg c "$cmd" --arg pr "$3" '{on: $on, command: $c, pr: ($pr | tonumber? // $pr)}')
+  if [[ ! "$3" =~ ^[0-9]+$ ]]; then
+    entry=$(jq -c '.skipped = "keel could not tell the PR number from gh"' <<<"$entry")
+  elif [[ "$5" == true ]]; then
+    entry=$(jq -c '.skipped = "a contracted run that does not grant `pr`, which alone covers an after-command"' <<<"$entry")
+  elif ! why=$(guard_why "$4" "$cmd"); then
+    entry=$(jq -c '.refused = "git-guard failed on it"' <<<"$entry")
+  elif [[ -n "$why" ]]; then
+    entry=$(jq -c --arg w "$why" '.refused = $w' <<<"$entry")
+  else
+    result=$(run_done_check "$4" "$cmd" "$AFTER_TIMEOUT")
+    entry=$(jq -c --argjson x "$(head -1 <<<"$result")" --arg o "$(tail -n +2 <<<"$result")" '.exit = $x | .output = $o' <<<"$entry")
+  fi
+  SHIP_FACTS=$(jq -c --argjson e "$entry" '.after += [$e]' <<<"$SHIP_FACTS")
+}
+
+# After a commit, the id of the repository's team that starts its headline, as
+# written, joins the tree's active or paused run. Best effort, in a subshell so
+# even die stays inside it: the commit has landed, so nothing here may change
+# what keel ship does or how it exits.
+ship_join_issue() { # ship_join_issue <tree>
+  (
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ ]] || exit 0
+    id=$(git -C "$1" log -1 --format=%s | grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+") || exit 0
+    run_holding "$1" >/dev/null || exit 0
+    run_add_issue "$(run_dir "$1")" "$id"
+  ) >/dev/null 2>&1 || true
+}
+
+# The issues a PR from the tree is for, one per line, each once: the issues of
+# the run holding the tree, then each id of the repository's team that starts
+# a commit headline since origin/<base>, oldest first, so a project's PR names
+# every issue it built. Best effort: what keel cannot read adds nothing.
+ship_issue_ids() { # ship_issue_ids <tree> <base>
+  (
+    if run_holding "$1" >/dev/null; then jq -r '(.issues // [])[]' "$(run_dir "$1")/status.json"; fi
+    team=$(config_get linear.team "$1")
+    [[ "$team" =~ ^[A-Za-z0-9]+$ && -n "$2" ]] || exit 0
+    git -C "$1" rev-parse --verify --quiet "origin/$2^{commit}" >/dev/null || exit 0
+    git -C "$1" log --reverse --format=%s "origin/$2..HEAD" |
+      grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+"
+  ) 2>/dev/null | awk 'NF && !seen[$0]++' || true
+}
+
+# Of the ids, one per line, those the PR body does not link yet. Linear links
+# an issue only when one of its magic words comes before the id, as in "Fixes
+# ANB-1" or "Part of ANB-1, ANB-2 and ANB-3", in any case; a bare mention links
+# nothing, and a deliberate "Part of" counts as linked.
+SHIP_LINK_WORDS='clos(e|es|ed|ing)|fix(es|ed|ing)?|resolv(e|es|ed|ing)|complet(e|es|ed|ing)|refs?|references|part[[:space:]]+of|relate(d|s)[[:space:]]+to|contributes[[:space:]]+to|towards?'
+
+ship_unlinked() { # ship_unlinked <ids> <body>
+  local id='[[:alnum:]]+-[0-9]+' sep='([[:space:]]*,[[:space:]]*(and[[:space:]]+)?|[[:space:]]+and[[:space:]]+)' linked
+  [[ -n "$1" ]] || return 0
+  linked=$(grep -oiE "(^|[^[:alnum:]_])($SHIP_LINK_WORDS):?[[:space:]]+$id($sep$id)*" <<<"$2" |
+    grep -oE "$id" | tr '[:lower:]' '[:upper:]' || true)
+  grep -vxF -f <(printf '%s' "$linked") <<<"$1" || true
+}
+
+# After a push to a branch whose PR is already open, the branch's issues that
+# PR's body does not link, as `unlinked`. keel never edits the body, which is
+# a separate ask, so it only reports them. Best effort, since the push has
+# landed: a gh that fails, or a repository off GitHub, adds no fact.
+ship_unlinked_fact() { # ship_unlinked_fact <tree> <PR url or branch>
+  local base ids pr missing
+  base=$(config_get branches.base "$1" 2>/dev/null) || return 0
+  ids=$(ship_issue_ids "$1" "$base")
+  [[ -n "$ids" ]] || return 0
+  pr=$(cd "$1" && gh pr view "$2" --json state,baseRefName,body 2>/dev/null) || return 0
+  jq -e --arg b "$base" '.state == "OPEN" and .baseRefName == $b' <<<"$pr" >/dev/null 2>&1 || return 0
+  missing=$(ship_unlinked "$ids" "$(jq -r '.body // ""' <<<"$pr")")
+  [[ -z "$missing" ]] || ship_fact unlinked "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
+}
+
+ship_cmd() { # ship <commit|push|pr> [--files <path>...] [--message <file>] [--title <text>] [--body <file>] [--skip-verify <reason>]
+  local usage="usage: keel ship commit --files <path>... --message <file> | push [--files <path>... --message <file>] [--skip-verify <reason>] | pr [same as push] --title <text> --body <file>"
+  local verb="${1:-}" message="" title="" body="" skip="" tree branch protected dir contracted=false pr_run=false draft_only=false g sha out staged extra base="" prs='[]' open="" url f
+  local after_push="" after_pr="" n missing=""
+  local -a files=() draft=()
+  event_start "ship${1:+ $1}" "$@"
+  case "$verb" in commit | push | pr) shift ;; *) die "$usage" ;; esac
+  while (($#)); do
+    case "$1" in
+    --files)
+      shift
+      while (($#)) && [[ "$1" != --* ]]; do files+=("$1") && shift; done
+      ;;
+    --message | --title | --body | --skip-verify)
+      (($# >= 2)) || die "$usage"
+      case "$1" in --message) message="$2" ;; --title) title="$2" ;; --body) body="$2" ;; --skip-verify) skip="$2" ;; esac
+      shift 2
+      ;;
+    *) die "$usage" ;;
+    esac
+  done
+  [[ "$verb" == pr || -z "$title$body" ]] || die "$usage"
+  [[ "$verb" != commit || -z "$skip" ]] || die "$usage"
+  [[ ${#files[@]} -eq 0 || -n "$message" ]] || die "--files needs --message <file>"
+  [[ -z "$message" || ${#files[@]} -gt 0 ]] || die "--message needs --files"
+  [[ "$verb" != commit || ${#files[@]} -gt 0 ]] || die "$usage"
+  # git commit and gh run from the tree's top, so a path given from a subdirectory is made absolute first.
+  [[ -z "$message" || "$message" == /* ]] || message="$PWD/$message"
+  [[ -z "$body" || "$body" == /* ]] || body="$PWD/$body"
+  [[ -z "$message" || -f "$message" ]] || die "no such message file: $message"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  branch=$(git -C "$tree" branch --show-current)
+  ship_fact branch "$(jq -cn --arg b "$branch" '$b')"
+  [[ -n "$branch" ]] || ship_ask "HEAD is detached: ship from a branch"
+  protected=$(config_get branches.protected "$tree") || ship_ask "keel cannot tell which branches are protected here: \`keel config\` says why"
+  if grep -qxF "$branch" <<<"$protected"; then ship_ask "$branch is protected: nothing ships from it"; fi
+  dir=$(run_dir "$tree")
+  if run_holding "$tree" >/dev/null && [[ -f "$dir/contract.md" ]]; then contracted=true; fi
+  # A run granting `pr` opens a ready PR and runs the after-commands; any other
+  # contracted run opens a draft and only reports them.
+  if [[ "$contracted" == true ]]; then
+    ! contract_changed "$dir" || ship_ask "the run's contract changed after it started, so none of its grants hold: put it back as approved, or stop the run"
+    for g in $(contract_field "$dir/contract.md" grants | tr ',' ' '); do [[ "$g" != pr ]] || pr_run=true; done
+    [[ "$pr_run" == true ]] || draft_only=true
+  fi
+  [[ "$contracted" == false || -z "$skip" ]] || ship_ask "a contracted run cannot skip verifying"
+  [[ "$verb" == commit ]] || git -C "$tree" remote get-url origin >/dev/null 2>&1 || ship_ask "the repository has no origin to push to"
+  # The after-commands are read before anything is committed or pushed, so a
+  # config keel cannot read stops the ship rather than surface after a push.
+  if [[ "$verb" != commit ]]; then
+    after_push=$(config_get after.push "$tree") || ship_ask "keel cannot read the after-commands: \`keel config\` says why"
+    after_pr=$(config_get after.pr "$tree") || ship_ask "keel cannot read the after-commands: \`keel config\` says why"
+  fi
+
+  # For a PR, everything about it is settled before anything is committed or
+  # pushed: the base, a PR the branch already has, and the title and body.
+  if [[ "$verb" == pr ]]; then
+    base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
+    [[ -n "$base" ]] || ship_ask "neither the repo config nor origin names a base for the PR"
+    ship_fact base "$(jq -R . <<<"$base")"
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state all --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
+    ship_fact prs "$prs"
+    open=$(jq -r --arg b "$base" '[.[] | select(.state == "OPEN" and .baseRefName == $b)][0].url // empty' <<<"$prs")
+    if [[ -z "$open" ]]; then
+      [[ "$prs" == "[]" ]] || ship_ask "$branch already has a closed, merged or differently based PR"
+      [[ -n "$title" && -n "$body" ]] || die "$usage"
+      [[ -f "$body" ]] || die "no such body file: $body"
+    fi
+  fi
+  # after.push runs for each PR open from the branch, so for push they are
+  # listed before anything is committed or pushed; pr listed them above.
+  if [[ "$verb" == push && (-n "$after_push" || "$pr_run" == true) ]]; then
+    prs=$(cd "$tree" && gh pr list --head "$branch" --state open --json number,state,url,baseRefName,isDraft) || die "gh could not list PRs from $branch"
+  fi
+  # A run that may open a ready PR still cannot mark a draft ready, so a draft
+  # open into the base stops it before anything is committed or pushed.
+  if [[ "$pr_run" == true && "$verb" != commit ]]; then
+    [[ -n "$base" ]] || base=$(config_get branches.base "$tree") || ship_ask "keel cannot tell the base for the PR: \`keel config\` says why"
+    if jq -e --arg b "$base" 'any(.[]; .state == "OPEN" and .baseRefName == $b and .isDraft)' <<<"$prs" >/dev/null; then
+      ship_ask "the open PR is a draft and a run cannot mark it ready"
+    fi
+  fi
+
+  # Commit exactly the named files, and nothing staged beside them.
+  if ((${#files[@]})); then
+    if grep -qi '^co-authored-by:' "$message"; then ship_ask "the message has a co-author line, which the git rules forbid"; fi
+    # Files, never a directory, which would stage whatever lies under it.
+    for f in "${files[@]}"; do
+      [[ ! -d "$f" ]] || ship_ask "--files names a directory, $f: name each file this work touched"
+    done
+    # Anything already staged that --files does not cover would go into the commit.
+    # --no-renames, so a staged rename shows its deletion as well as its new name.
+    extra=$(git diff --cached --no-renames --name-only | grep -vxF -f <(GIT_LITERAL_PATHSPECS=1 git diff --cached --no-renames --name-only -- "${files[@]}" 2>/dev/null) || true)
+    [[ -z "$extra" ]] || ship_ask "files outside --files are already staged: $(paste -sd' ' <<<"$extra")"
+    # Asked before staging, so a refusal leaves the index as it was.
+    ship_guard "$tree" git commit -F "$message"
+    # Literally, so a pathspec such as :/ or * cannot stage what was not named.
+    GIT_LITERAL_PATHSPECS=1 git add -- "${files[@]}" || die "git add refused: ${files[*]}"
+    staged=$(git diff --cached --name-only)
+    if [[ -n "$staged" ]]; then
+      git -C "$tree" commit -q -F "$message" || die "git commit failed"
+      ship_fact committed "$(git -C "$tree" rev-parse HEAD | jq -R .)"
+      ship_join_issue "$tree"
+    elif [[ "$verb" == commit ]]; then
+      ship_ask "nothing to commit in $(paste -sd' ' < <(printf '%s\n' "${files[@]}"))"
+    fi
+  fi
+  sha=$(git -C "$tree" rev-parse HEAD)
+  ship_fact head "$(jq -R . <<<"$sha")"
+  if [[ "$verb" == commit ]]; then
+    jq -n --argjson f "$SHIP_FACTS" '{result: "committed"} + $f'
+    return 0
+  fi
+
+  # The verdict gate: a pass for this code, unless the user skipped it.
+  if [[ -n "$skip" ]]; then
+    ship_fact verify "$(jq -cn --arg r "$skip" '"skipped: \($r)"')"
+  elif ! out=$(cd "$tree" && verdict 2>&1); then
+    ship_fact verdict "$(jq -Rs . <<<"$out")"
+    ship_ask "no passing verdict for this code: run /keel:verify, then keel ship $verb again"
+  else
+    ship_fact verify '"pass"'
+  fi
+  if git -C "$tree" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null &&
+    [[ "$(git -C "$tree" rev-list --count "origin/$branch..HEAD")" == 0 && "$verb" == push ]]; then
+    ship_ask "nothing to push: origin/$branch is already at HEAD"
+  fi
+  ship_guard "$tree" git push -u origin "HEAD:$branch"
+  out=$(git -C "$tree" push -q -u origin "HEAD:$branch" 2>&1) || die "git push failed: $out"
+  ship_fact pushed true
+
+  # The PR into the base, unless one is already open, which is left as it is
+  # and counts as a push. A new PR runs after.pr only.
+  if [[ "$verb" == pr && -z "$open" ]]; then
+    [[ "$draft_only" == false ]] || draft=(--draft)
+    # Each issue of the branch the body does not link, read after the commit
+    # above, gets one Fixes line after a blank line at the end of the body gh
+    # reads on stdin, so Linear moves it with the PR; the agent's own file is
+    # left as it is.
+    missing=$(ship_unlinked "$(ship_issue_ids "$tree" "$base")" "$(<"$body")")
+    [[ -z "$missing" ]] || ship_fact fixes "$(jq -Rsc 'split("\n")[:-1]' <<<"$missing")"
+    # No --head: the push above set the branch's upstream, and git-guard refuses --head in a run.
+    ship_guard "$tree" gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file -
+    url=$(cd "$tree" && {
+      cat "$body"
+      if [[ -n "$missing" ]]; then
+        [[ -z "$(tail -c1 "$body")" ]] || echo
+        printf '\nFixes %s\n' "${missing//$'\n'/, }"
+      fi
+    } | gh pr create "${draft[@]}" --base "$base" --title "$title" --body-file - 2>&1) ||
+      die "gh could not open the PR: $url"
+    url=$(tail -1 <<<"$url")
+    [[ -z "$after_pr" ]] || ship_after pr "$after_pr" "${url##*/}" "$tree" "$draft_only"
+    jq -n --argjson f "$SHIP_FACTS" --arg u "$url" '{result: "opened", pr: $u} + $f'
+    return 0
+  fi
+  if [[ -n "$after_push" ]]; then
+    for n in $(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$prs"); do
+      ship_after push "$after_push" "$n" "$tree" "$draft_only"
+    done
+  fi
+  ship_unlinked_fact "$tree" "${open:-$branch}"
+  jq -n --argjson f "$SHIP_FACTS" --arg u "$open" '{result: "pushed"} + (if $u == "" then {} else {pr: $u} end) + $f'
+}
+
+merge_fact() { # merge_fact <key> <json>
+  MERGE_FACTS=$(jq -c --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$MERGE_FACTS")
+}
+
+merge_ask() { # merge_ask <reason>: hands the merge to the agent
+  EVENT_REASON="$1"
+  jq -n --arg r "$1" --argjson f "$MERGE_FACTS" '{result: "ask", reason: $r} + $f'
+  exit 2
+}
+
+# Branch protection for $1, or {} when GitHub says the branch has none. Any
+# other failure, such as no access to read it, is not a "none".
+merge_protection() { # merge_protection <branch>
+  local out
+  if out=$(gh api "repos/{owner}/{repo}/branches/$1/protection" 2>/dev/null); then
+    echo "$out"
+  elif jq -e '.message == "Branch not protected"' <<<"$out" >/dev/null 2>&1; then
+    echo '{}'
+  else
+    return 1
+  fi
+}
+
+merge_pr() { # merge_pr <squash|commit> [PR number]
+  local usage="usage: keel merge <squash|commit> [PR number]" method n pr target head oid repo rules protection others checks state after out now_oid want takes tree
+  event_start merge "$@"
+  case "${1:-}" in
+  squash) method=squash ;;
+  commit) method=merge ;;
+  *) die "$usage" ;;
+  esac
+  [[ $# -eq 1 || ($# -eq 2 && "$2" =~ ^[0-9]+$) ]] || die "$usage"
+  # Inside a contracted run it merges only under the `merge` grant, before
+  # asking GitHub anything; outside one the user's ask is the gate.
+  tree=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  [[ -z "$tree" ]] || need_grant "$tree" merge
+  local fields=number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision
+  if [[ $# -eq 2 ]]; then
+    pr=$(gh pr view "$2" --json "$fields") || die "gh could not read PR #$2"
+  else
+    pr=$(gh pr view --json "$fields" 2>/dev/null) || merge_ask "no PR for the current branch: name one"
+  fi
+  n=$(jq -r .number <<<"$pr")
+  target=$(jq -r .baseRefName <<<"$pr")
+  head=$(jq -r .headRefName <<<"$pr")
+  oid=$(jq -r .headRefOid <<<"$pr")
+  merge_fact pr "$(jq -c '{number, title, url, head: .headRefName, target: .baseRefName, oid: .headRefOid,
+    state, draft: .isDraft, mergeable, merge_state: .mergeStateStatus, review: .reviewDecision}' <<<"$pr")"
+  merge_fact method "\"$method\""
+
+  # The repo config can name the method a target takes, such as a merge commit
+  # into staging; a target it does not name takes either.
+  want=$(config_get branches.merge "$PWD" --json) || merge_ask "keel cannot tell which method $target takes: \`keel config\` says why"
+  want=$(jq -r --arg t "$target" '.[$t] // empty' <<<"$want")
+  if [[ -n "$want" && "$want" != "$1" ]]; then
+    if [[ "$want" == squash ]]; then takes="a squash"; else takes="a merge commit"; fi
+    merge_ask "$target takes $takes: keel merge $want"
+  fi
+  [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
+  [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
+  # In a run, the code merged is the code a verifier passed.
+  if [[ -n "$tree" ]] && in_contracted_run "$tree"; then need_verified_head "$tree" "$oid" "keel merge $1"; fi
+
+  # Ready: every check passed or was skipped, a clean merge state, no changes
+  # requested. A skipped check counts as passed, as GitHub counts a skipped
+  # required check.
+  checks=$(gh pr checks "$n" --json name,bucket,link 2>/dev/null || true)
+  [[ -n "$checks" ]] || checks='[]'
+  merge_fact checks "$checks"
+  [[ "$checks" != "[]" ]] || merge_ask "no checks reported on the PR"
+  if jq -e 'any(.[]; .bucket == "pending")' <<<"$checks" >/dev/null; then merge_ask "a check is still pending"; fi
+  if jq -e 'any(.[]; .bucket != "pass" and .bucket != "skipping")' <<<"$checks" >/dev/null; then merge_ask "a check did not pass"; fi
+  state=$(jq -r .mergeStateStatus <<<"$pr")
+  case "$state" in
+  CLEAN | HAS_HOOKS) ;;
+  BEHIND) merge_ask "the branch is behind $target and must catch up first" ;;
+  DIRTY) merge_ask "the PR has conflicts with $target" ;;
+  BLOCKED) merge_ask "GitHub blocks the merge: something it requires, such as a review, is missing" ;;
+  *) merge_ask "the merge state is $state" ;;
+  esac
+  [[ "$(jq -r .mergeable <<<"$pr")" != CONFLICTING ]] || merge_ask "the PR has conflicts with $target"
+  [[ "$(jq -r .reviewDecision <<<"$pr")" != CHANGES_REQUESTED ]] || merge_ask "a reviewer requested changes"
+
+  # GitHub must allow the method: the repository's settings, the target's
+  # rulesets, and linear history from either a ruleset or branch protection.
+  repo=$(gh repo view --json squashMergeAllowed,mergeCommitAllowed,deleteBranchOnMerge) ||
+    die "gh could not read the repository's settings"
+  rules=$(gh api "repos/{owner}/{repo}/rules/branches/$target") || die "gh could not read the rulesets for $target"
+  protection=$(merge_protection "$target") || merge_ask "could not read branch protection for $target"
+  merge_fact github "$(jq -nc --argjson r "$repo" --argjson s "$rules" --argjson p "$protection" '{
+    settings: $r, rulesets: [$s[] | {type, parameters}],
+    linear_history: (($p.required_linear_history.enabled // false) or any($s[]; .type == "required_linear_history")),
+    merge_queue: any($s[]; .type == "merge_queue")}')"
+  [[ "$(jq -r --arg m "$method" '{squash: .squashMergeAllowed, merge: .mergeCommitAllowed}[$m]' <<<"$repo")" == true ]] ||
+    merge_ask "the repository's settings do not allow a $method"
+  if jq -e --arg m "$method" 'any(.[]; .type == "pull_request" and ((.parameters.allowed_merge_methods // [$m]) | any(. == $m) | not))' <<<"$rules" >/dev/null; then
+    merge_ask "a ruleset on $target does not allow a $method"
+  fi
+  if [[ "$method" == merge && "$(jq -r .github.linear_history <<<"$MERGE_FACTS")" == true ]]; then
+    merge_ask "$target requires linear history, which rules out a merge commit"
+  fi
+
+  # A head branch with a PR into another branch is paired, such as a hotfix
+  # into two lines, and which lands first is the user's call.
+  others=$(gh pr list --head "$head" --state all --json number,baseRefName,state,url) || die "gh could not list PRs from $head"
+  others=$(jq -c --argjson n "$n" --arg t "$target" '[.[] | select(.number != $n and .baseRefName != $t)]' <<<"$others")
+  merge_fact paired "$others"
+  [[ "$others" == "[]" ]] || merge_ask "the head branch $head also has a PR into another branch"
+
+  # The head the checks were read against is the one merged.
+  now_oid=$(gh pr view "$n" --json headRefOid -q .headRefOid) || die "gh could not read PR #$n again"
+  [[ "$now_oid" == "$oid" ]] || merge_ask "the head moved while it was being checked"
+  out=$(gh pr merge "$n" "--$method" --match-head-commit "$oid" 2>&1) || die "gh refused the merge: $out"
+  after=$(gh pr view "$n" --json state,mergeCommit) || die "gh could not read PR #$n after the merge"
+  case "$(jq -r .state <<<"$after")" in
+  MERGED) jq -n --argjson f "$MERGE_FACTS" --argjson a "$after" '{result: "merged", merge_commit: $a.mergeCommit.oid} + $f' ;;
+  OPEN)
+    [[ "$(jq -r .github.merge_queue <<<"$MERGE_FACTS")" == true ]] || die "gh merged nothing and no merge queue holds the PR: $out"
+    jq -n --argjson f "$MERGE_FACTS" '{result: "queued"} + $f'
+    ;;
+  *) die "after the merge the PR is $(jq -r .state <<<"$after")" ;;
+  esac
+}
+
+# keel queue enters a PR into the merge queue the repo config names, such as
+# Mergify's `@mergifyio queue` comment, only once the PR is open, not a draft,
+# into the base, and verified at its head: local HEAD is the PR's head and
+# keel verdict passes for it. The command goes to git-guard marked as keel
+# queue's own, since git-guard refuses it from anywhere else, then runs once
+# from the tree's top. Exit 0 means it was posted, not that the queue took the
+# PR; the queue's own checks go into the facts and are never waited on. A state
+# it cannot settle exits 2 with why, as keel merge does, and a command that
+# fails or is refused exits 1, never retried.
+queue_pr() { # queue_pr [PR number]
+  local usage="usage: keel queue [PR number]" tree cmd base pr n oid checks now_oid why result code
+  event_start queue "$@"
+  [[ $# -eq 0 || ($# -eq 1 && "$1" =~ ^[0-9]+$) ]] || die "$usage"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  cmd=$(config_get merge.queue "$tree") || merge_ask "keel cannot read the merge queue: \`keel config\` says why"
+  [[ -n "$cmd" ]] || merge_ask "the repository names no merge queue: set merge.queue in its repo config"
+  need_grant "$tree" queue
+  base=$(config_get branches.base "$tree") || merge_ask "keel cannot tell the base: \`keel config\` says why"
+
+  local fields=number,title,url,state,isDraft,baseRefName,headRefName,headRefOid
+  if [[ $# -eq 1 ]]; then
+    pr=$(cd "$tree" && gh pr view "$1" --json "$fields") || die "gh could not read PR #$1"
+  else
+    pr=$(cd "$tree" && gh pr view --json "$fields" 2>/dev/null) || merge_ask "no PR for the current branch: name one"
+  fi
+  n=$(jq -r .number <<<"$pr")
+  oid=$(jq -r .headRefOid <<<"$pr")
+  merge_fact pr "$(jq -c '{number, title, url, head: .headRefName, target: .baseRefName, oid: .headRefOid, state, draft: .isDraft}' <<<"$pr")"
+  [[ "$(jq -r .state <<<"$pr")" == OPEN ]] || merge_ask "the PR is not open"
+  [[ "$(jq -r .isDraft <<<"$pr")" == false ]] || merge_ask "the PR is a draft"
+  [[ "$(jq -r .baseRefName <<<"$pr")" == "$base" ]] || merge_ask "the PR goes into $(jq -r .baseRefName <<<"$pr"), not the base, $base"
+
+  need_verified_head "$tree" "$oid" "keel queue"
+  checks=$(cd "$tree" && gh pr checks "$n" --json name,bucket,link 2>/dev/null) || true
+  merge_fact checks "${checks:-[]}"
+
+  cmd=${cmd//'{pr}'/"$(printf '%q' "$n")"}
+  merge_fact command "$(jq -cn --arg c "$cmd" '$c')"
+  now_oid=$(cd "$tree" && gh pr view "$n" --json headRefOid -q .headRefOid) || die "gh could not read PR #$n again"
+  [[ "$now_oid" == "$oid" ]] || merge_ask "the head moved while it was being checked"
+  why=$(guard_why "$tree" "$cmd" queue) || die "git-guard failed on: $cmd"
+  if [[ -n "$why" ]]; then
+    EVENT_REASON="git-guard refused \`$cmd\`: $why"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "refused", reason: $r} + $f'
+    exit 1
+  fi
+  result=$(run_done_check "$tree" "$cmd" "$AFTER_TIMEOUT")
+  code=$(head -1 <<<"$result")
+  merge_fact exit "$code"
+  merge_fact output "$(tail -n +2 <<<"$result" | jq -Rs 'rtrimstr("\n")')"
+  if [[ "$code" != 0 ]]; then
+    EVENT_REASON="the queue command exited $code"
+    jq -n --arg r "$EVENT_REASON" --argjson f "$MERGE_FACTS" '{result: "failed", reason: $r} + $f'
+    exit 1
+  fi
+  jq -n --argjson f "$MERGE_FACTS" '{result: "requested"} + $f'
+}
+
+# keel pr wait watches a PR until it settles. The skill that lands a branch
+# waits with it in a Bash call of its own; a contract's done check runs it with
+# --for 0, which looks once, since the verifier, `keel run start` and the Stop
+# hook all run the done check and none of them should sleep. Only GitHub's
+# MERGED is a merge; --until ready waits instead for the PR to be ready to
+# land, which /keel:babysit hold's done check takes. Mergify's word comes from
+# the payload block it keeps in its status comments, which is not a public
+# contract, so a block that does not parse or a state it does not know means
+# keep waiting. Mergify edits a status comment in place, so the last comment
+# holding a block is its latest word.
+PR_WAIT_FOR=480
+PR_WAIT_EVERY=60
+
+# One poll's reading of `gh pr view --json number,url,state,comments`, with $qb
+# the body the repo config's merge.queue posts: merged, closed, dequeued, or
+# waiting with what the queue last said. A dequeue counts only when it left
+# after the newest ask for a queue, so an earlier attempt's payload does not
+# read as a second dequeue once the PR is queued again.
+PR_WAIT_JQ='
+def epoch: [try (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<f>[.][0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+  | (.d + "Z" | fromdateiso8601) + ("0" + (.f // "") | tonumber)
+    - (if .z == "Z" then 0 else (if .z[0:1] == "-" then -1 else 1 end) * ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60) end))] | .[0];
+(.comments // []) as $cs
+| ([$cs[] | select(.author.login == "mergify" or .author.login == "mergify[bot]") | .body
+    | capture("-\\*- Mergify Payload -\\*-(?<j>[\\s\\S]*?)-\\*- Mergify Payload End -\\*-").j
+    | (try fromjson catch null) | select(type == "object")] | last) as $p
+| ([$cs[] | select((.body | test("^\\s*@mergifyio\\s+(re)?queue\\b"; "i")) or ($qb != "" and (.body | gsub("^\\s+|\\s+$"; "")) == $qb))
+    | .createdAt | epoch | select(. != null)] | max) as $asked
+| ($p.left_at | if type == "string" then epoch else null end) as $left
+| ($p.state == "dequeued" and $asked != null and ($left == null or $left <= $asked)) as $stale
+| {pr: {number, url, state}}
+  + if .state == "MERGED" then {result: "merged"}
+    elif .state == "CLOSED" then {result: "closed", reason: "the PR was closed without being merged"}
+    elif $p.state == "dequeued" and $left != null and ($stale | not) then
+      {result: "dequeued", reason: ("Mergify took the PR out of the queue: " + (($p.dequeue_reason | if type == "object" then .message // .label elif type == "string" then . else null end) // "it gave no reason")),
+       state: $p.state, dequeue_reason: $p.dequeue_reason, queued_at: $p.queued_at, left_at: $p.left_at}
+    elif $p != null and ($stale | not) then
+      {result: "waiting", reason: "the PR is still in the queue", state: $p.state, required_conditions: $p.required_conditions}
+    elif $asked != null then {result: "waiting", reason: "a queue was asked for and Mergify has not reported on it yet"}
+    else {result: "waiting", reason: "the PR is open but not in a queue"} end'
+
+pr_result() { # pr_result <exit code> <json>: prints the result and exits with the code
+  EVENT_REASON=$(jq -r '.reason // ""' <<<"$2")
+  echo "$2"
+  exit "$1"
+}
+
+# The --body the repo config's merge.queue command posts, such as
+# `@mergifyio queue` from `gh pr comment {pr} --body '@mergifyio queue'`, or
+# nothing when it posts none keel can read.
+pr_queue_body() { # pr_queue_body <command>
+  python3 -I -c '
+import shlex, sys
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError:
+    sys.exit(0)
+for i, w in enumerate(words):
+    if w in ("--body", "-b") and i + 1 < len(words):
+        print(words[i + 1].strip())
+        break
+    if w.startswith("--body="):
+        print(w[len("--body="):].strip())
+        break
+' "$1"
+}
+
+# One poll's reading of `gh pr view --json number,url,state,isDraft` with the
+# PR's checks added as .checks, for --until ready, with $admit the repo
+# config's merge.admit or null: ready once the PR is open, not a draft, and
+# every check merge.admit names passed, or with none named every check passed
+# or was skipped, as keel merge counts them. A counted check that failed or was
+# cancelled says so at once, so the agent fixes it rather than waits.
+PR_READY_JQ='
+(.checks // []) as $cs
+| (if $admit == null then $cs else [$cs[] | select(.name as $n | any($admit[]; . == $n))] end) as $counted
+| [$counted[] | select(.bucket == "fail" or .bucket == "cancel")] as $failing
+| [$counted[] | select(.bucket == "pending")] as $pending
+| (if $admit == null then [] else [$admit[] | select(. as $n | any($cs[]; .name == $n) | not)] end) as $missing
+| {pr: {number, url, state, draft: .isDraft}}
+  + if .state == "MERGED" then {result: "merged"}
+    elif .state == "CLOSED" then {result: "closed", reason: "the PR was closed without being merged"}
+    elif ($failing | length) > 0 then {result: "failing", reason: ("a check did not pass: " + ([$failing[].name] | join(", "))), failing: $failing}
+    elif .isDraft then {result: "waiting", reason: "the PR is a draft"}
+    elif $admit == null and ($cs | length) == 0 then {result: "waiting", reason: "no checks reported on the PR yet"}
+    elif ($pending | length) > 0 or ($missing | length) > 0 then
+      {result: "waiting", reason: ("checks not passed yet: " + ([$pending[].name] + $missing | join(", "))), pending: $pending, missing: $missing}
+    else {result: "ready", checks: $counted} end'
+
+pr_wait() { # pr_wait [PR number] [--for <duration>] [--every <duration>] [--until <merged|ready>]
+  local usage="usage: keel pr wait [PR number] [--for <duration>] [--every <duration>] [--until <merged|ready>]"
+  local n="" for=$PR_WAIT_FOR every=$PR_WAIT_EVERY until=merged limit=${KEEL_DONE_TIMEOUT:-600} s tree cmd kind body="" admit=null pr verdict deadline left fields
+  while (($#)); do
+    case "$1" in
+    --for | --every)
+      [[ $# -ge 2 ]] || die "$usage"
+      if [[ "$2" == 0 ]]; then s=0; else s=$(budget_seconds "$2") || die "$1 $2 is not a duration such as 8m, 90s or 0"; fi
+      if [[ "$1" == --for ]]; then for=$s; else every=$s; fi
+      shift 2
+      ;;
+    --until)
+      [[ $# -ge 2 && ("$2" == merged || "$2" == ready) ]] || die "$usage"
+      until=$2
+      shift 2
+      ;;
+    *)
+      [[ -z "$n" && "$1" =~ ^[0-9]+$ ]] || die "$usage"
+      n=$1
+      shift
+      ;;
+    esac
+  done
+  ((for <= limit)) || die "--for ${for}s is longer than the done check's ${limit}s timeout"
+  ((every >= 1)) || die "--every must be at least 1s"
+  tree=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repository"
+  if [[ "$until" == ready ]]; then
+    fields=number,url,state,isDraft
+    admit=$(config_get merge.admit "$tree" --json) || die "keel cannot read merge.admit: \`keel config\` says why"
+  else
+    fields=number,url,state,comments
+    cmd=$(config_get merge.queue "$tree") || die "keel cannot read the merge queue: \`keel config\` says why"
+    kind=$(config_get merge.queue_kind "$tree") || die "keel cannot read merge.queue_kind: \`keel config\` says why"
+    # Mergify is the one queue keel can read; another needs a reader of its own.
+    if [[ -n "$kind" && "$kind" != mergify ]]; then
+      pr_result 2 "$(jq -nc --arg r "keel cannot read a $kind queue yet: merge.queue_kind names one keel has no reader for" '{result: "ask", reason: $r}')"
+    fi
+    [[ -z "$cmd" ]] || body=$(pr_queue_body "$cmd")
+  fi
+
+  if [[ -n "$n" ]]; then
+    pr=$(gh pr view "$n" --json "$fields" 2>&1) ||
+      pr_result 2 "$(jq -nc --arg r "gh could not read PR #$n: $pr" '{result: "ask", reason: $r}')"
+  else
+    pr=$(gh pr view --json "$fields" 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+    n=$(jq -r .number <<<"$pr")
+  fi
+  deadline=$(($(date +%s) + for))
+  while :; do
+    if [[ "$until" == ready ]]; then
+      pr=$(pr_with_checks "$n" "$pr")
+      verdict=$(jq -c --argjson admit "$admit" "$PR_READY_JQ" <<<"$pr") || die "keel could not read gh's answer for PR #$n"
+    else
+      verdict=$(jq -c --arg qb "$body" "$PR_WAIT_JQ" <<<"$pr") || die "keel could not read gh's answer for PR #$n"
+    fi
+    case "$(jq -r .result <<<"$verdict")" in
+    merged | ready) pr_result 0 "$verdict" ;;
+    closed | dequeued | failing) pr_result 1 "$verdict" ;;
+    esac
+    left=$((deadline - $(date +%s)))
+    ((left > 0)) || break
+    sleep $((left < every ? left : every))
+    # A read that fails mid-wait, such as on a network blip, keeps the last
+    # answer and is tried again at the next poll.
+    if s=$(gh pr view "$n" --json "$fields" 2>/dev/null); then pr=$s; fi
+  done
+  pr_result 3 "$(jq -c --argjson w "$for" '.result = "timeout" | .waited = $w' <<<"$verdict")"
+}
+
+# The PR's view with its checks added as .checks, as gh pr checks reports
+# them, or none when it reports none; gh exits non-zero while a check is
+# pending or failed, so only its output counts.
+pr_with_checks() { # pr_with_checks <PR number> <PR view JSON>
+  local checks
+  checks=$(gh pr checks "$1" --json name,bucket,link 2>/dev/null || true)
+  jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1 || checks='[]'
+  jq -c --argjson c "$checks" '.checks = $c' <<<"$2"
+}
+
+# keel pr threads reads what reviewers left open on a PR, which only GraphQL
+# says, through `gh api graphql` with fixed queries: every thread GitHub holds,
+# a page at a time, so none is dropped unsaid.
+PR_THREADS_QUERY='query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id isResolved isOutdated path line
+        comments(first: 1) { nodes { author { login } body url pullRequestReview { commit { oid } } } } }
+    } } } }'
+PR_REVIEWS_QUERY='query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviews(last: 100, before: $before) {
+      pageInfo { hasPreviousPage startCursor }
+      nodes { author { login } body state submittedAt url commit { oid } }
+    } } } }'
+
+# Every node of one connection of PR n, oldest first, a page at a time:
+# threads forward from the first, reviews back from the last.
+pr_pages() { # pr_pages <threads|reviews> <PR number>
+  local n="$2" query field more cursor_var cursor_field cursor="" page nodes='[]' args
+  if [[ "$1" == threads ]]; then
+    query=$PR_THREADS_QUERY field=reviewThreads more=hasNextPage cursor_var=after cursor_field=endCursor
+  else
+    query=$PR_REVIEWS_QUERY field=reviews more=hasPreviousPage cursor_var=before cursor_field=startCursor
+  fi
+  while :; do
+    args=(api graphql -F 'owner={owner}' -F 'name={repo}' -F "number=$n" -f "query=$query")
+    [[ -z "$cursor" ]] || args+=(-f "$cursor_var=$cursor")
+    page=$(gh "${args[@]}" 2>&1) || die "gh could not read PR #$n's $1: $page"
+    jq -e --arg f "$field" '.data.repository.pullRequest[$f].pageInfo' <<<"$page" >/dev/null 2>&1 ||
+      die "gh's answer for PR #$n's $1 holds no page of them: $page"
+    nodes=$(jq -c --arg f "$field" --arg o "$1" --argjson a "$nodes" '.data.repository.pullRequest[$f].nodes as $p
+      | if $o == "threads" then $a + $p else $p + $a end' <<<"$page")
+    [[ "$(jq -r --arg f "$field" --arg m "$more" '.data.repository.pullRequest[$f].pageInfo[$m]' <<<"$page")" == true ]] || break
+    cursor=$(jq -r --arg f "$field" --arg c "$cursor_field" '.data.repository.pullRequest[$f].pageInfo[$c]' <<<"$page")
+  done
+  echo "$nodes"
+}
+
+pr_threads() { # pr_threads [PR number]
+  local n="${1:-}" threads reviews
+  [[ $# -le 1 && (-z "$n" || "$n" =~ ^[0-9]+$) ]] || die "usage: keel pr threads [PR number]"
+  if [[ -z "$n" ]]; then
+    n=$(gh pr view --json number -q .number 2>/dev/null) ||
+      pr_result 2 '{"result":"ask","reason":"no PR for the current branch: name one"}'
+  fi
+  threads=$(pr_pages threads "$n")
+  reviews=$(pr_pages reviews "$n")
+  # A review with an empty body, such as the wrapper CodeRabbit posts around a
+  # reply in a thread, says nothing of its own, so a reviewer's latest review
+  # is the latest one with a body.
+  jq -n --argjson n "$n" --argjson t "$threads" --argjson r "$reviews" '{
+    pr: $n,
+    threads: [$t[] | select((.isResolved or .isOutdated) | not) | .comments.nodes[0] as $c
+      | {id, author: $c.author.login, path, line, body: $c.body, url: $c.url, commit: $c.pullRequestReview.commit.oid}],
+    reviews: ([$r[] | select((.body // "") | test("\\S"))
+      | {author: .author.login, state, body, commit: .commit.oid, url, submitted_at: .submittedAt}]
+      | group_by(.author) | map(max_by(.submitted_at)))}'
+}
+
+# Someone else's PR is run in a pool tree of its own, never in the user's
+# checkout, and on no local branch: the tree is held as keel:review-<n> and
+# detached on the commit GitHub holds as the PR's head. That commit is fetched
+# into refs/remotes/origin/pull/<n>/head, so sweep sees it as already on a
+# remote and returns the tree like any other once it holds nothing new. A fork
+# PR's code is never checked out here, since nothing vouches for it.
+review_tree() { # review_tree <PR number>
+  local n top pr base path sha fresh=0
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || die "usage: keel review tree <PR number>"
+  n="$1"
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $PWD"
+  pr=$(gh pr view "$n" --json number,isCrossRepository,headRefOid,headRepositoryOwner,headRepository) ||
+    die "gh could not read PR #$n"
+  if [[ "$(jq -r .isCrossRepository <<<"$pr")" == true ]]; then
+    EVENT_REASON="PR #$n is from a fork"
+    echo "keel: PR #$n is from a fork, $(jq -r '"\(.headRepositoryOwner.login // "?")/\(.headRepository.name // "?")"' <<<"$pr"): its code is not checked out or run here; review it from \`gh pr diff $n\` alone" >&2
+    exit 2
+  fi
+
+  path=$( (cd "$top" && treehouse status --json) |
+    jq -r --arg h "keel:review-$n" '[.[] | select(.status == "leased" and .lease_holder == $h)][0].path // empty')
+  if [[ -z "$path" ]]; then
+    base=$(config_get branches.base "$top") || exit 1
+    local args=(get --lease --lease-holder "keel:review-$n")
+    [[ -n "$base" ]] && args+=(--base "$base")
+    path=$(cd "$top" && treehouse "${args[@]}") || die "lease failed (pool exhausted? treehouse status)"
+    fresh=1
+  fi
+
+  # A fresh lease that cannot reach the PR's head goes back, or the tree stays
+  # held by nothing.
+  if ! git -C "$path" fetch --quiet origin "+refs/pull/$n/head:refs/remotes/origin/pull/$n/head" >&2 ||
+    ! git -C "$path" switch --quiet --detach "refs/remotes/origin/pull/$n/head" >&2; then
+    if ((fresh)); then treehouse return "$path" >&2 || true; fi
+    die "could not put $path on PR #$n's head; uncommitted files in a reused tree can block the move (git -C $path status)"
+  fi
+  sha=$(git -C "$path" rev-parse HEAD)
+  [[ "$sha" == "$(jq -r .headRefOid <<<"$pr")" ]] ||
+    echo "keel: the PR's head moved while the tree was set up: it holds $sha, gh said $(jq -r .headRefOid <<<"$pr")" >&2
+  # treehouse provisioned the tree for the base it was cut from; the PR may
+  # change what provisioning installs, such as the lockfile.
+  provision "$path" >&2 || echo "keel: provisioning $path failed; check the tree before trusting it" >&2
+  echo "PR #$n at $sha in $path" >&2
+  echo "$path"
+}
+
+review_refuse() { # review_refuse <reason> [facts json]: posts nothing
+  EVENT_REASON="$1"
+  jq -n --arg r "$1" --argjson f "${2:-"{}"}" '{result: "refused", reason: $r} + $f'
+  exit 2
+}
+
+# Posts one review on someone else's PR, in the user's name, only as a COMMENT
+# or REQUEST_CHANGES: approving stays the user's, on GitHub. It posts at the
+# head the draft was written against, so a push since then refuses rather than
+# lands comments on lines that have moved.
+review_post() { # review_post <n> --event <COMMENT|REQUEST_CHANGES> --body <file> [--comments <file>] --head <sha>
+  local usage="usage: keel review post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>"
+  local n="" event="" body="" comments="" head="" pr state now payload out
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || die "$usage"
+  n="$1"
+  shift
+  while (($#)); do
+    [[ $# -ge 2 ]] || die "$usage"
+    case "$1" in
+    --event) event="$2" ;;
+    --body) body="$2" ;;
+    --comments) comments="$2" ;;
+    --head) head="$2" ;;
+    *) die "$usage" ;;
+    esac
+    shift 2
+  done
+  [[ -n "$event" && -n "$body" && -n "$head" ]] || die "$usage"
+  case "$event" in
+  COMMENT | REQUEST_CHANGES) ;;
+  APPROVE) review_refuse "keel never approves a PR: approving is the user's, on GitHub" "$(jq -nc --arg e "$event" '{event: $e}')" ;;
+  *) review_refuse "the event must be COMMENT or REQUEST_CHANGES" "$(jq -nc --arg e "$event" '{event: $e}')" ;;
+  esac
+  [[ -s "$body" ]] || die "no review body in $body"
+  if [[ -n "$comments" ]]; then
+    jq -e 'type == "array" and all(.[]; type == "object" and (.path | type) == "string" and (.line | type) == "number"
+      and (.body | type) == "string" and ((.side // "RIGHT") | . == "LEFT" or . == "RIGHT"))' "$comments" >/dev/null 2>&1 ||
+      die "$comments must be a JSON array of {path, line, body, side?}, side LEFT or RIGHT"
+  fi
+
+  pr=$(gh pr view "$n" --json number,url,state,headRefOid) || die "gh could not read PR #$n"
+  state=$(jq -r .state <<<"$pr")
+  now=$(jq -r .headRefOid <<<"$pr")
+  [[ "$state" == OPEN ]] || review_refuse "the PR is $(tr '[:upper:]' '[:lower:]' <<<"$state")" "$(jq -c '{pr: .number, url, state}' <<<"$pr")"
+  [[ "$now" == "$head" ]] ||
+    review_refuse "the head moved since the draft: review the new head first" "$(jq -c --arg d "$head" '{pr: .number, url, drafted_at: $d, head: .headRefOid}' <<<"$pr")"
+
+  payload=$(jq -n --arg c "$head" --arg e "$event" --rawfile b "$body" --slurpfile cs "${comments:-/dev/null}" \
+    '{commit_id: $c, event: $e, body: $b, comments: [($cs[0] // [])[] | {path, line, side: (.side // "RIGHT"), body}]}')
+  out=$(gh api --method POST "repos/{owner}/{repo}/pulls/$n/reviews" --input - <<<"$payload" 2>&1) ||
+    die "gh could not post the review: $out"
+  jq -n --argjson r "$out" --argjson p "$pr" --arg e "$event" --argjson k "$(jq '.comments | length' <<<"$payload")" \
+    '{result: "posted", pr: $p.number, event: $e, head: $p.headRefOid, comments: $k, review: $r.id, url: ($r.html_url // $p.url)}' ||
+    die "gh posted the review but its reply was not JSON: $out"
+}
+
+# `keel dash` writes keel stats, and the text of each skill they name, into
+# one self-contained page and opens it, leaving nothing running. Every < in
+# the data is escaped, so no text from a run or a skill can end the script
+# tag that holds it.
+dash() { # dash [keel stats options]
+  local page="$STATE_DIR/dash.html" json texts opener
+  json=$(python3 -I "$LIB_DIR/stats.py" "$STATE_DIR" "$HOME/.keel/claude" "$METHOD_DIR" --json "$@") || exit $?
+  texts=$(python3 -I "$LIB_DIR/stats.py" "$STATE_DIR" "$HOME/.keel/claude" "$METHOD_DIR" --texts) || exit $?
+  mkdir -p "$STATE_DIR"
+  {
+    sed '/^__STATS__$/,$d' "$LIB_DIR/dash.html"
+    jq -c . <<<"$json" | sed 's/</\\u003c/g'
+    sed '1,/^__STATS__$/d;/^__TEXTS__$/,$d' "$LIB_DIR/dash.html"
+    jq -c . <<<"$texts" | sed 's/</\\u003c/g'
+    sed '1,/^__TEXTS__$/d' "$LIB_DIR/dash.html"
+  } | write_atomic "$page"
+  echo "$page"
+  # On a server reached over SSH, a tethered laptop's browser is the one to
+  # use; tether opens only http URLs, so the page is served once, then stops.
+  if command -v tether >/dev/null && tether status >/dev/null 2>&1; then
+    local url out
+    if url=$(python3 -I "$LIB_DIR/serve-once.py" "$page") && out=$(tether open "$url" 2>&1); then
+      echo "opened $url in the tethered browser"
+      return 0
+    fi
+    echo "keel: tether could not open it${out:+ ($out)}; open ${url:-the path above} in a browser" >&2
+    return 0
+  fi
+  for opener in xdg-open open; do
+    if command -v "$opener" >/dev/null; then
+      "$opener" "$page" >/dev/null 2>&1 || echo "keel: $opener could not open it; open the path above in a browser" >&2
+      return 0
+    fi
+  done
+}
+
+# Learning: `keel reflect triage` applies /keel-reflect's twice rule and level
+# ordering to the synthesizer's findings, so the rule lives in code, not in a
+# model's reading of a skill. seen.tsv is private to the machine and never
+# committed: it holds what was seen once, not what was acted on.
+SEEN_FILE="$STATE_DIR/learning/seen.tsv"
+
+# The levels a lesson can land at, strongest first.
+LEVELS='["rails","check","playbook","skill","rule"]'
+
+# Reads findings as a JSON array on stdin, each
+#   {key, finding, level, why_not_stronger, evidence, edit}
+# and prints {accepted, held, rejected}:
+#   rejected  a finding with no evidence, an unknown level, or a level below
+#             rails with no reason the stronger levels do not fit;
+#   held      a finding whose key this machine has not seen before, which is
+#             recorded in seen.tsv;
+#   accepted  a finding seen at least once before, strongest level first.
+# A "no playbook fits" shape is a finding at level playbook like any other.
+reflect_triage() {
+  local session="${1:-}" findings seen out
+  findings=$(cat)
+  jq -e 'type == "array"' >/dev/null 2>&1 <<<"$findings" || die "reflect triage reads a JSON array of findings on stdin"
+  mkdir -p "$(dirname "$SEEN_FILE")"
+  touch "$SEEN_FILE"
+  seen=$(cut -f2 "$SEEN_FILE" | jq -R . | jq -s .)
+  out=$(mktemp "$STATE_DIR/learning/.triage.XXXXXX")
+  jq --argjson levels "$LEVELS" --argjson seen "$seen" '
+    def why_rejected:
+      if (.evidence // "") == "" then "no evidence"
+      elif (.level as $l | $levels | index($l)) == null then "unknown level \(.level // "none")"
+      elif .level != "rails" and (.why_not_stronger // "") == "" then "no reason the stronger levels do not fit"
+      elif (.key // "") == "" then "no key"
+      elif (.key | test("^[a-z0-9][a-z0-9:._-]*$") | not) then "a key that is not a slug"
+      else null end;
+    map(. + {rejected_because: why_rejected}) as $all
+    | {
+        rejected: [$all[] | select(.rejected_because != null)],
+        held: [$all[] | select(.rejected_because == null and (.key as $k | $seen | index($k) == null)) | del(.rejected_because)],
+        accepted: [$all[] | select(.rejected_because == null and (.key as $k | $seen | index($k) != null)) | del(.rejected_because)]
+          | sort_by(.level as $l | $levels | index($l))
+      }' <<<"$findings" >"$out" || die "could not read the findings"
+  # Every finding not rejected is recorded as seen, so a held one is accepted
+  # the next time a reflection finds it.
+  jq -r --arg now "$(now)" --arg s "$session" '(.held + .accepted)[] | [$now, .key, (.finding // "" | gsub("[\t\n]"; " ")), $s] | @tsv' \
+    "$out" >>"$SEEN_FILE"
+  cat "$out"
+  rm -f "$out"
+}
+
+reflect() {
+  case "${1:-}" in
+  triage)
+    shift
+    reflect_triage "$@"
+    ;;
+  *) die "usage: keel reflect triage [session id] < findings.json" ;;
+  esac
+}
+
+cmd="${1:-}"
+[[ -n "$cmd" ]] || {
+  usage >&2
+  exit 1
+}
+shift
+
+# --help or -h on a command, or a command that needs a verb called bare, prints
+# that command's lines from the usage, with their continuations, and exits 0;
+# claude, stats, eval and hook answer their own.
+HELPED=" init version update rollback use base protected config provision sweep linear template run status dash verdict verify-brief issue ship merge queue pr review reflect stack e2e "
+NEEDS_VERB=" run linear stack ship issue merge pr review reflect "
+if [[ "$HELPED" == *" $cmd "* ]] &&
+  { [[ "${1:-}" == --help || "${1:-}" == -h ]] || { (($# == 0)) && [[ "$NEEDS_VERB" == *" $cmd "* ]]; }; }; then
+  event_start "$cmd --help" "$@"
+  usage | awk -v c="$cmd" '/^  keel / {on = ($2 == c)} on && /^  /'
+  exit 0
+fi
+
+if [[ -n "$PLUGIN" ]]; then
+  case "$cmd" in
+  update | rollback | use) die "the plugin is updated through /plugin, not keel $cmd" ;;
+  claude | stats | dash | reflect | eval) die "keel $cmd needs an installed keel; the plugin does not have it" ;;
+  hook) installed_keel && exit 0 ;;
+  esac
+fi
+
+case "$cmd" in
+claude)
+  # Unset too, so one started from a keel session from before the switch uses ~/.claude.json.
+  [[ "$HOME/.claude" -ef "$HOME/.keel/claude" ]] && exec env -u CLAUDE_CONFIG_DIR claude "$@"
+  CLAUDE_CONFIG_DIR="$HOME/.keel/claude" exec claude "$@"
+  ;;
+init) init ;;
+version) version ;;
+update) update "$@" ;;
+rollback) rollback ;;
+use) use "$@" ;;
+base) config_get branches.base "${1:-$PWD}" ;;
+protected) config_get branches.protected "${1:-$PWD}" ;;
+config) exec python3 -I "$LIB_DIR/config.py" "$HOME/.keel/you/repos" "$@" ;;
+provision)
+  end_leftover_run "${1:-$PWD}"
+  provision "${1:-$PWD}"
+  ;;
+sweep) sweep "${1:-}" ;;
+run) event_start "run${1:+ $1}" "$@"; run "$@" ;;
+status) status "$@" ;;
+stats) exec python3 -I "$LIB_DIR/stats.py" "$STATE_DIR" "$HOME/.keel/claude" "$METHOD_DIR" "$@" ;;
+dash) dash "$@" ;;
+verdict) event_start verdict "$@"; verdict "$@" ;;
+verify-brief)
+  event_start verify-brief "$@"
+  (($# == 0)) || die "usage: keel verify-brief"
+  verify_brief
+  ;;
+merge) merge_pr "$@" ;;
+queue) queue_pr "$@" ;;
+pr)
+  event_start "pr${1:+ $1}" "$@"
+  case "${1:-}" in
+  wait) shift && pr_wait "$@" ;;
+  threads) shift && pr_threads "$@" ;;
+  *) die "usage: keel pr wait [n] [--for <duration>] [--every <duration>] [--until <merged|ready>] | threads [n]" ;;
+  esac
+  ;;
+review)
+  event_start "review${1:+ $1}" "$@"
+  case "${1:-}" in
+  tree) shift && review_tree "$@" ;;
+  post) shift && review_post "$@" ;;
+  *) die "usage: keel review tree <n> | post <n> --event COMMENT|REQUEST_CHANGES --body <file> [--comments <file>] --head <sha>" ;;
+  esac
+  ;;
+ship) ship_cmd "$@" ;;
+issue) issue_cmd "$@" ;;
+reflect) reflect "$@" ;;
+eval) exec "$KEEL_ROOT/learning/eval.sh" "$@" ;;
+linear) event_start "linear${1:+ $1}" "$@"; linear "$@" ;;
+template)
+  (($# <= 1)) || die "usage: keel template [name]"
+  if [[ -n "${1:-}" ]]; then template_for "$1"; else template_names; fi
+  ;;
+e2e) e2e "$@" ;;
+stack)
+  # Logged here, not in stack_down or stack_release, which hooks call directly.
+  event_start "stack${1:+ $1}" "$@"
+  case "${1:-}" in
+  up) shift && stack_up "$PWD" "$@" ;;
+  down) stack_down "$PWD" ;;
+  status) stack_status "$PWD" ;;
+  release) stack_release "$PWD" ;;
+  *) die "usage: keel stack up [args] | down | status | release" ;;
+  esac
+  ;;
+hook)
+  case "${1:-}" in
+  context) hook_context ;;
+  rules) hook_rules ;;
+  worktree-create) hook_worktree_create ;;
+  worktree-remove) hook_worktree_remove ;;
+  subagent-stop) hook_subagent_stop ;;
+  handback) hook_handback ;;
+  git-guard) hook_git_guard ;;
+  stop) hook_stop ;;
+  *) die "unknown hook: ${1:-}" ;;
+  esac
+  ;;
+help | -h | --help) usage ;;
+*)
+  usage >&2
+  exit 1
+  ;;
+esac

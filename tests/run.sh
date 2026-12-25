@@ -3646,4 +3646,53 @@ eq "the last lease's run is archived as stopped, noted tree leased again" "stopp
   "$(jq -r 'select(.goal | startswith("The first")) | [.state, .note, .goal] | join("|")' "$HOME/.local/state/keel/runs/archive/${L2//[\/.]/-}"/*/status.json)"
 (cd "$L2" && "$KL" run stop stopped >/dev/null)
 
+section "the plugin"
+# plugin/ is what a marketplace installs, so it must match keel's files, and
+# work from Claude Code's cache with nothing of the checkout or ~/.keel/current.
+check "plugin/ is built from keel's files as they are now" python3 -I "$ROOT/rails/lib/build-plugin.py" --check
+P="$T/cache/keel/0123abcd"
+mkdir -p "$(dirname "$P")"
+cp -r "$ROOT/plugin" "$P"
+PK="$P/bin/keel"
+eq "no file Claude reads names an installed keel's commands, agents or paths" "" \
+  "$(cd "$P" && grep -rnE '~/\.keel/(claude|method|trust|current)|/keel-[a-z]|keel-(agent|verifier)|/keel:reflect' --include='*.md' --include='*.json' .)"
+eq "every keel file a plugin file points at is there" "" \
+  "$(cd "$P" && grep -rhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' --include='*.md' --include='*.json' . |
+    sed -e 's/^[^}]*}.//' -e 's/\.$//' | sort -u | while read -r f; do [[ -e "$f" ]] || echo "$f"; done)"
+make_origin "$T/remotes/plugged/app"
+make_clone "$T/remotes/plugged/app" "$T/work/plugged/app"
+PR="$T/work/plugged/app"
+# A config dir with no installed keel in it.
+export CLAUDE_CONFIG_DIR="$T/plugin-config"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+phook() { # phook <hook> <event> [jq object to add] -> what the plugin's hook prints
+  jq -n --arg c "$PR" --arg e "$2" --argjson more "${3:-"{}"}" '{hook_event_name: $e, cwd: $c} + $more' | "$PK" hook "$1"
+}
+added() { jq -r .hookSpecificOutput.additionalContext; }
+eq "a session gets the rules, with the plugin's command names" "1" \
+  "$(phook rules SessionStart | added | grep -c 'my invoking `/keel:ship`')"
+eq "and the router, pointing at the plugin's own playbooks" "$P/method/playbooks/" \
+  "$(phook context SessionStart | added | sed -n 's/^Playbooks live in `\([^`]*\)`.*/\1/p')"
+for h in rules context; do
+  check "the $h hook's context is under the 10,000 characters Claude Code cuts it at" \
+    test "$(phook "$h" SessionStart | added | wc -m)" -lt 10000
+done
+guard() { phook git-guard PreToolUse "$(jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}')"; }
+eq "its git-guard refuses a merge on the base" "deny" "$(guard 'git merge feature/x' | jq -r .hookSpecificOutput.permissionDecision)"
+eq "and lets a read through" "" "$(guard 'git log --oneline')"
+phook handback PostToolUse '{"agent_type":"keel:verifier","agent_id":"p1","tool_input":{"message":"VERDICT: pass"}}'
+check "its verifier's verdict is recorded" bash -c "cd '$PR' && '$PK' verdict"
+eq "keel update points at /plugin" "keel: the plugin is updated through /plugin, not keel update" "$("$PK" update 2>&1)"
+# A contract's done check runs from the Stop hook, where only the plugin's own
+# bin/ can supply keel.
+printf 'goal: plugged\ndone: test -f plugged && keel version | grep -q plugin\n' >"$T/plugged.md"
+(cd "$PR" && "$PK" run start --playbook issue --goal plugged --contract "$T/plugged.md" >/dev/null && touch plugged)
+(PATH="${PATH//"$HOME/.local/bin:"/}" && phook stop Stop >/dev/null)
+eq "a contract's done check finds the plugin's keel, with none installed" "true" \
+  "$("$PK" status --json "$PR" | jq '.[0].done_check.passed')"
+(cd "$PR" && rm plugged && "$PK" run stop stopped >/dev/null)
+unset CLAUDE_CONFIG_DIR
+eq "beside an installed keel its hooks do nothing" "" \
+  "$(phook rules SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"
+
 summary
