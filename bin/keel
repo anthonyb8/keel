@@ -252,7 +252,7 @@ hook_yours() {
   [[ -f "$own" ]] || return 0
   cmp -s "$own" "$TEMPLATES_DIR/you/CLAUDE.md" && return 0
   [[ "$main" -ef "$own" ]] && return 0
-  grep -qsE '^@.*\.keel/you/CLAUDE\.md' "$main" && return 0
+  grep -qsE '(^|[[:space:]])@[^[:space:]]*\.keel/you/CLAUDE\.md' "$main" && return 0
   jq -n --arg event "$event" --rawfile rules "$own" \
     '{hookSpecificOutput: {hookEventName: $event, additionalContext: ("The user'"'"'s own rules, from ~/.keel/you/CLAUDE.md:\n\n" + $rules)}}'
 }

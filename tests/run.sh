@@ -3196,8 +3196,10 @@ eq "a session and its subagents get the rules you write in ~/.keel/you/CLAUDE.md
 ln -s "$YOU/CLAUDE.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 eq "but not twice, when your CLAUDE.md is a link to them" "" "$(phook yours SessionStart)"
 rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
-echo '@~/.keel/you/CLAUDE.md' >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
-eq "or imports them" "" "$(phook yours SessionStart)"
+for line in '@~/.keel/you/CLAUDE.md' '- @~/.keel/you/CLAUDE.md' 'My rules: @~/.keel/you/CLAUDE.md'; do
+  echo "$line" >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  eq "or imports them, as \`$line\`" "" "$(phook yours SessionStart)"
+done
 rm "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 mv "$T/own-rules.md" "$YOU/CLAUDE.md"
 for h in rules context; do
