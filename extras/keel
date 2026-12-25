@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# keel in your own shell. Claude Code puts the plugin's keel on the PATH of its
+# Bash tool alone, and keeps each version in a folder of its own, so this finds
+# the one installed now and runs it. Copy it to ~/.local/bin/keel.
+set -euo pipefail
+
+plugins="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+root=$(jq -r '[.plugins | to_entries[] | select(.key | startswith("keel@")) | .value[].installPath] | last // empty' "$plugins" 2>/dev/null) || root=""
+[[ -x "$root/bin/keel" ]] || {
+  echo "keel: the plugin is not installed: in Claude Code, /plugin marketplace add anthonyb8/keel, then /plugin install keel@keel" >&2
+  exit 1
+}
+exec "$root/bin/keel" "$@"

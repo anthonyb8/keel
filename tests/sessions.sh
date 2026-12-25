@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Drives real Claude Code sessions through keel's hooks and router, against the
-# same throwaway fixture as tests/run.sh. keel is installed into a throwaway
-# HOME, so the sessions run on this checkout's settings, rules, skills and
-# method, never on the installed ones. Uses the login of the real keel config
+# Drives real Claude Code sessions through keel's hooks and /keel:mode, against
+# the same throwaway fixture as tests/run.sh, with this checkout as the plugin
+# and a throwaway HOME. Uses the login of the real Claude config
 # dir and a few short Haiku calls, so it costs a little and takes a few
 # minutes. Run by hand, not in CI.
 #
@@ -15,45 +14,48 @@ trap 'rm -rf "$T"' EXIT
 # shellcheck source=tests/lib.sh
 source "$ROOT/tests/lib.sh"
 
-REAL_CONFIG="$HOME/.keel/claude"
+REAL_CONFIG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 CLAUDE_BIN="$(command -v claude)" || {
   echo "tests/sessions.sh needs claude on PATH" >&2
   exit 2
 }
 [[ -f "$REAL_CONFIG/.credentials.json" ]] || {
-  echo "tests/sessions.sh needs keel's login: run \`keel claude\` once and /login there" >&2
+  echo "tests/sessions.sh needs a login: run claude once and /login there" >&2
   exit 2
 }
 
 export HOME="$T/home"
 mkdir -p "$HOME"
-"$ROOT/install.sh" >/dev/null
-CONFIG="$HOME/.keel/claude"
+"$ROOT/bin/keel" init >/dev/null
+CONFIG="$HOME/.claude"
+mkdir -p "$CONFIG"
 # The login is linked, not copied, so a token the test session refreshes is
 # the one the real keel session keeps using.
 ln -s "$REAL_CONFIG/.credentials.json" "$CONFIG/.credentials.json"
-[[ -f "$REAL_CONFIG/.claude.json" ]] && cp "$REAL_CONFIG/.claude.json" "$CONFIG/.claude.json"
-export CLAUDE_CONFIG_DIR="$CONFIG"
-PATH="$HOME/.local/bin:$(dirname "$CLAUDE_BIN"):$PATH"
+cp "$ROOT/extras/settings.json" "$CONFIG/settings.json"
+ln -s "$HOME/.keel/you/CLAUDE.md" "$CONFIG/CLAUDE.md"
+unset CLAUDE_CONFIG_DIR
+PATH="$ROOT/bin:$PATH"
 export PATH
 
 make_fixture
 echo 'ACME RULE: the acme word is PELICAN.' >>"$REPOS/acme.md"
-# The user's own rules, which keel's rules/keel.md imports from ~/.keel/you.
+# The user's own rules, which ~/.claude/CLAUDE.md links to.
 echo 'MY RULE: the own word is HERON.' >>"$HOME/.keel/you/CLAUDE.md"
 LOG="$T/hooks.log"
-# The installed settings, with each context call logged so the test can see
-# which events fired and where.
-jq --arg log "$LOG" '.hooks |= with_entries(.value[0].hooks[0].command |= (
+# The plugin, with each context call logged so the test can see which events
+# fired and where.
+PLUGIN="$T/keel"
+mkdir "$PLUGIN"
+tar -C "$ROOT" --exclude=.git -cf - . | tar -C "$PLUGIN" -xf -
+jq --arg log "$LOG" '.hooks |= with_entries(.value[].hooks[].command |= (
     if test(" context$") then "tee -a " + $log + " | " + . else . end))' \
-  "$ROOT/rails/settings.json" >"$T/settings.json"
-rm "$CONFIG/settings.json"
-cp "$T/settings.json" "$CONFIG/settings.json"
+  "$ROOT/hooks/hooks.json" >"$PLUGIN/hooks/hooks.json"
 
 ask() { # ask <dir> <prompt> [claude args...] -> the final reply
   local dir="$1" prompt="$2"
   shift 2
-  (cd "$dir" && claude -p "$prompt" --model haiku --output-format json "$@" </dev/null 2>/dev/null) |
+  (cd "$dir" && "$CLAUDE_BIN" -p "$prompt" --plugin-dir "$PLUGIN" --model haiku --output-format json "$@" </dev/null 2>/dev/null) |
     jq -r '.result // empty'
 }
 logged() { # logged <jq filter> -> matching hook log entries, one per line
@@ -102,24 +104,6 @@ reply=$(ask "$ACME" "Run pwd and git rev-parse --abbrev-ref HEAD. Reply with the
 check "the session ran in a pool tree" grep -q "$T/pools/" <<<"$reply"
 check "on the branch it was named for" grep -q "feature/from-flag" <<<"$reply"
 
-section "home rules"
-# Another setup's rules in the home directory, as harness's ~/.claude/CLAUDE.md
-# is, reach a keel session started below it unless keel leaves them out.
-# keel's patterns name /home/* and /Users/*, and this HOME is under a temporary
-# directory, so the case adds its exact path the same way and first shows the
-# session does read the file without it.
-mkdir -p "$HOME/.claude" "$HOME/proj"
-git -C "$HOME/proj" init -q
-echo 'HOME RULE: the home word is OSPREY.' >"$HOME/.claude/CLAUDE.md"
-HOME_WORD="What is the home word given in your context? Reply with only the word, or NONE if there is none."
-jq 'del(.claudeMdExcludes)' "$T/settings.json" >"$CONFIG/settings.json"
-check "without an exclusion the session reads the home directory's .claude/CLAUDE.md" \
-  grep -q OSPREY <<<"$(ask "$HOME/proj" "$HOME_WORD")"
-jq --arg home "$HOME/.claude/CLAUDE.md" '.claudeMdExcludes += [$home]' "$T/settings.json" >"$CONFIG/settings.json"
-check "with keel's exclusion it does not" grep -qx NONE <<<"$(ask "$HOME/proj" "$HOME_WORD")"
-cp "$T/settings.json" "$CONFIG/settings.json"
-rm "$HOME/.claude/CLAUDE.md"
-
 section "EnterWorktree"
 reply=$(ask "$ACME" "Call the EnterWorktree tool with name feature/from-tool. Then run pwd and git rev-parse --abbrev-ref HEAD, and reply with their two outputs, one per line." \
   --allowedTools "EnterWorktree,Bash(pwd),Bash(git rev-parse --abbrev-ref HEAD)")
@@ -129,11 +113,11 @@ check "on the branch it was named for" grep -q "feature/from-tool" <<<"$reply"
 section "routing"
 ROUTE="Do not do the task. Reply with only the first line of the todo list you would open for it, and the playbook you matched on the line before it, as 'Playbook: <name>' or 'no playbook fits'."
 # route <prompt> -> the reply to a task, asking only for how it was routed
-route() { ask "$OTHER" "Task: $1"$'\n\n'"$ROUTE"; }
+route() { ask "$OTHER" "/keel:mode $1"$'\n\n'"$ROUTE"; }
 reply=$(route "write me a haiku about autumn")
 check "a task no playbook fits says so" grep -qi "no playbook fits" <<<"$reply"
 # One task per playbook, each opening the todo list with that playbook's first
-# step, copied word for word as the router says.
+# step, copied word for word as /keel:mode says.
 for case in \
   "issue|pick up ANB-31" \
   "bug-fix|the acme app crashes with a TypeError when the cart is empty; fix it" \
@@ -145,19 +129,19 @@ for case in \
   playbook=${case%%|*}
   reply=$(route "${case#*|}")
   check "a $playbook task matches the $playbook playbook" grep -qi "Playbook: $playbook" <<<"$reply"
-  check "and gives the $playbook playbook's first step word for word" grep -qF "$(sed -n 's/^1\. //p' "$ROOT/method/playbooks/$playbook.md")" <<<"$reply"
+  check "and gives the $playbook playbook's first step word for word" grep -qF "$(sed -n 's/^1\. //p' "$ROOT/playbooks/$playbook.md")" <<<"$reply"
 done
 
 section "runs"
-# The prompt never names keel run: the router alone must start the run. A
+# The prompt never names keel run: /keel:mode alone must start the run. A
 # routing case above may have recorded one in the same tree; clear it first.
 (cd "$OTHER" && keel run stop stopped >/dev/null 2>&1)
-ask "$OTHER" "Task: the acme app crashes with a TypeError when the cart is empty; fix it."$'\n\n'"Route it as your rules say, then stop before working on any step." \
+ask "$OTHER" "/keel:mode the acme app crashes with a TypeError when the cart is empty; fix it."$'\n\n'"Route it, then stop before working on any step." \
   --allowedTools "Bash(keel:*),Bash(printf:*),Bash(cat:*),Write" >/dev/null
 runs=$(keel status --json "$OTHER")
 eq "a routed session leaves a run keel status shows, in its tree" "$OTHER bug-fix" "$(jq -r '.[] | "\(.tree) \(.playbook)"' <<<"$runs")"
 check "with a goal" test -n "$(jq -r '.[0].goal // empty' <<<"$runs")"
-eq "and the bug-fix playbook's steps" "$(sed -n 's/^[0-9]\. //p' "$ROOT/method/playbooks/bug-fix.md")" "$(jq -r '.[0].steps[].title' <<<"$runs")"
+eq "and the bug-fix playbook's steps" "$(sed -n 's/^[0-9]\. //p' "$ROOT/playbooks/bug-fix.md")" "$(jq -r '.[0].steps[].title' <<<"$runs")"
 (cd "$OTHER" && keel run stop stopped >/dev/null 2>&1)
 
 section "contracts"

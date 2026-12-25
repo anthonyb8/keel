@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Puts keel on the Bash tool's PATH while the plugin is enabled.
-exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../rails/bin/keel" "$@"
