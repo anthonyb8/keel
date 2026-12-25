@@ -56,6 +56,7 @@ MANIFEST: dict[str, Json] = {
     "author": {"name": "anthonyb8"},
     "homepage": "https://github.com/anthonyb8/keel",
     "repository": "https://github.com/anthonyb8/keel",
+    "license": "MIT",
 }
 
 README = """# keel
@@ -185,6 +186,7 @@ def build(out: Path) -> None:
     write(out / "hooks/hooks.json", as_json(hooks()))
     write(out / ".claude-plugin/plugin.json", as_json(MANIFEST))
     write(out / "README.md", README)
+    write(out / "LICENSE", (ROOT / "LICENSE").read_text())
 
 
 def contents(root: Path) -> dict[str, tuple[bytes, bool]]:
