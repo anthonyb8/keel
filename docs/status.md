@@ -28,7 +28,7 @@ A change that would break a reader bumps `version`.
 | `issues` | array | the issue ids the run works on, such as `ANB-140`, uppercase, each once, in the order they joined: the id in the branch name at `keel run start`, the id a `keel ship` commit headline starts with, and any `keel run issue add` names. `keel status` prints `[]` for a run started before issues, which has no `issues` key |
 | `state` | string | `active`, `paused`, `done`, `stopped` or `failed`; a run that stopped or failed on its own, by giving up or by its budget, stays listed until `keel run stop` archives it |
 | `reason` | string | set when a run ended on its own: `gave up` or `budget` |
-| `playbook_hash` | string or null | the sha256 of `method/playbooks/<playbook>.md` when the run started, so runs that followed different versions of a playbook can be told apart; null when there is no such file |
+| `playbook_hash` | string or null | the sha256 of `playbooks/<playbook>.md` when the run started, so runs that followed different versions of a playbook can be told apart; null when there is no such file |
 | `steps` | array | the playbook's steps, each `{title, state, reason, skip_code, attempts, stage}`, with `state` one of `pending`, `doing`, `done` or `skipped`, and `skip_code` and `reason` set only on a skipped step |
 | `steps[].skip_code` | string or null | why a step was skipped: `not-applicable` (it does not apply to this task), `already-done` (its work was done earlier), `user-said` (the user said to skip it) or `blocked` (it cannot run here); `reason` holds the note given with it, null when there was none. A run started before skip codes has no `skip_code` key, and its skips keep their free-text `reason` |
 | `steps[].attempts` | array | one `{started_at, ended_at, state}` per time the step was set to `doing`; the open one has `ended_at` null and `state` `doing`, and a closed one says how it ended: `done`, `skipped`, `left` (another step was set to `doing`), `paused` or `ended` (the run stopped, gave up or ran out of budget). Step 1 is set to `doing` when the run starts. Any later step finished or skipped without being set to `doing` has none, and a run started before attempts were recorded has no `attempts` key |
@@ -40,7 +40,7 @@ A change that would break a reader bumps `version`.
 | `attention` | number | the count of rows in the run's `decisions.tsv` flagged for attention |
 | `done_check` | object or null | the last done check the Stop hook or `keel run stop done` ran: `{exit, passed, head, at, tail}`, with `tail` the output's last 40 lines |
 | `contract_hash` | string or null | the sha256 of the run's `contract.md` when it started; null for a run with no contract |
-| `verifier` | object or null | the last `keel-verifier`'s verdict, recorded by the SubagentStop hook: `{verdict, tree, at, findings}`, with `tree` the `HEAD^{tree}` it judged |
+| `verifier` | object or null | the last `keel:verifier`'s verdict, recorded by the SubagentStop hook: `{verdict, tree, at, findings}`, with `tree` the `HEAD^{tree}` it judged |
 | `gate` | null | no longer written, since keel has no gate; kept so readers of version 1 see the field they expect |
 
 An archived run also has `ended_at` and `note`.
@@ -62,7 +62,7 @@ An archived run also has `ended_at` and `note`.
 
 ## Verdicts outside a run
 
-Every `keel-verifier`'s verdict is recorded for its tree, run or no run, in `~/.local/state/keel/verdicts/<tree-key>.json`: `{verdict, tree, path, at, findings, agent_id}`, with `tree` the `HEAD^{tree}` it judged, `path` the tree's absolute path and `agent_id` the verifier's agent id.
+Every `keel:verifier`'s verdict is recorded for its tree, run or no run, in `~/.local/state/keel/verdicts/<tree-key>.json`: `{verdict, tree, path, at, findings, agent_id}`, with `tree` the `HEAD^{tree}` it judged, `path` the tree's absolute path and `agent_id` the verifier's agent id.
 A verifier that hands its report back through a SubagentHandback call has it recorded by the PostToolUse hook on that call; any other verifier has it recorded from its last message by the SubagentStop hook, which fires each time the verifier ends a turn.
 A message without a `VERDICT:` line, such as a pause to wait on background work, records a provisional fail the first time that verifier stops on one, and nothing after, so a verifier that never states a verdict still fails once.
 A stated verdict always records, and replaces that verifier's earlier record rather than adding a round.
@@ -70,7 +70,7 @@ A stated verdict always records, and replaces that verifier's earlier record rat
 
 That file keeps only the last verdict, so every verdict is also appended to `~/.local/state/keel/verdicts.jsonl`, one JSON object per line: `{at, verdict, category, tree, path, branch, agent_id, provisional, run_started_at, playbook, step}`, with `branch` the branch the tree was on, null when detached, with `agent_id` the verifier's agent id and `provisional` true on the fail recorded for a message without a `VERDICT:` line, with `category` the costliest kind of finding the verifier named on its `CATEGORY:` line (`behaviour`, `done-check`, `suite`, `lint`, `uncommitted` or `other`; `unknown` when it named none, and null on a pass), with `run_started_at`, `playbook` and `step` (the run's `current`) taken from the tree's active run, and null when it has none.
 The verifier rounds a change took before it passed are counted from it, one per verifier: its last stated row, else its provisional one, with a row that has no `agent_id`, written before rows had one, a round of its own.
-`/keel-ship` reads it before a push, so the session that did the work never reports its own pass.
+`/keel:ship` reads it before a push, so the session that did the work never reports its own pass.
 
 ## Script events
 
@@ -88,13 +88,13 @@ A stale run is listed by `keel sweep` and never cleared by it: `keel run stop st
 
 ## Contracts and the decision log
 
-A run started with `--contract <file>` copies the contract into its folder and records its hash; `trust/contract.md` is the template.
+A run started with `--contract <file>` copies the contract into its folder and records its hash; `templates/contract.md` is the template.
 The Stop hook runs the contract's `done:` command when the session tries to end its turn, and blocks the turn until it passes, `giveup.md` exists in the run's folder, or the `budget:` is spent.
 A contract changed since the run started blocks the turn, and its command is never run.
 A contract whose header says `lands: true` has a done check that reads the PR's state on GitHub, such as `keel pr wait --for 0`, which fails until the merge by design, or `keel pr wait --for 0 --until ready`, which fails until the PR is ready.
 `keel verify-brief` names that check without running it, saying its failing is not a finding, so the verifier judges the change against the issue's acceptance; the Stop hook still runs it, and its block tells the session to wait with `keel pr wait` or end the run on a critical stop.
 `keel run start --contract` refuses any other value of `lands:`.
-`/keel-babysit` starts its run with one of two fixed contracts, `method/skills/keel-babysit/contract.md` for `merge` and `contract-hold.md` for `hold`, the only contracts started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
+`/keel:babysit` starts its run with one of two fixed contracts, `skills/babysit/contract.md` for `merge` and `contract-hold.md` for `hold`, the only contracts started without an approval stop, and ends on a critical stop with `keel run decide ... --attention` and `keel run stop stopped`, never `giveup.md`.
 
 `decisions.tsv` in the run's folder has one row per decision, tab-separated: time, step, decision, why, evidence, result, and `yes` when it is flagged for attention.
 A verifier's row has `verifier: pass` or `verifier: fail` as its decision and `HEAD^{tree} <hash> agent <id>` as its evidence; its provisional fail has the result `provisional fail`, and only its first is logged.

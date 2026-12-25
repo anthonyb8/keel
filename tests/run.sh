@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercises keel end to end against throwaway repositories, a throwaway
-# treehouse pool and a throwaway repo config, under a temporary HOME seeded with a
-# fake harness install, so nothing on the machine is touched. Needs bash, git,
+# treehouse pool and a throwaway repo config, under a temporary HOME, so nothing
+# on the machine is touched. Needs bash, git,
 # jq, curl, python3 and treehouse; no Claude calls: a stub stands in for claude.
 #
 #   tests/run.sh
@@ -35,231 +35,25 @@ printf 'arg=%s\n' "$@"
 STUB
 chmod +x "$T/stubs/claude"
 
-section "install"
-seed_harness
-before=$(snapshot_harness)
-out=$("$ROOT/install.sh")
-eq "install writes only under ~/.keel and ~/.local/bin/keel" "" \
-  "$(grep -v -e "^linked   $HOME/.keel/" -e "^wrote    $HOME/.keel/you/" -e "^git init $HOME/.keel/you\$" \
-    -e "^current  $HOME/.keel/current -> $ROOT\$" \
-    -e "^merged   keel's settings into $HOME/.keel/you/settings.json\$" -e "^linked   $HOME/.local/bin/keel\$" <<<"$out")"
-eq "running install again changes nothing" "" "$("$ROOT/install.sh")"
-check "--check is clean after install" "$ROOT/install.sh" --check
-check "settings.json is valid JSON, or Claude Code would drop every permission" jq empty "$HOME/.keel/claude/settings.json"
-# A hook left out never fires, and one that runs harness acts on harness's
-# trees: each event must reach the keel hook that handles it, and only that.
-eq "settings wire each hook event to keel's hook for it, never harness's" \
-  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse git-guard' 'SessionStart context' 'Stop stop' 'SubagentStart context' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
-  "$(jq -r '.hooks | to_entries[] | .key + " " + (.value[].hooks[].command | ltrimstr("\"$HOME/.local/bin/keel\" hook "))' "$HOME/.keel/claude/settings.json" | sort)"
-eq "git-guard guards Bash and blocks the command when it cannot run" "Bash block" \
-  "$(jq -r '.hooks.PreToolUse[0] | "\(.matcher) \(.hooks[0].onFailure)"' "$HOME/.keel/claude/settings.json")"
-# A keel session under the home directory would otherwise load harness's
-# ~/.claude/CLAUDE.md as a project file: Claude Code reads .claude/CLAUDE.md
-# in every directory above the one it starts in.
-excludes() { jq -r '.claudeMdExcludes[]' "$HOME/.keel/claude/settings.json"; }
-excluded() { # excluded <path> -> whether some pattern matches it, a * within one segment as Claude Code's globs match
-  local pattern i
-  local -a path parts
-  IFS=/ read -r -a path <<<"$1"
-  while IFS= read -r pattern; do
-    IFS=/ read -r -a parts <<<"$pattern"
-    [[ ${#parts[@]} -eq ${#path[@]} ]] || continue
-    for i in "${!parts[@]}"; do
-      # shellcheck disable=SC2053 # each part is a glob on purpose
-      [[ "${path[i]}" == ${parts[i]} ]] || continue 2
-    done
-    return 0
-  done < <(excludes)
-  return 1
-}
-check "settings leave out a Linux home's own .claude/CLAUDE.md" excluded /home/someone/.claude/CLAUDE.md
-check "and a macOS home's" excluded /Users/someone/.claude/CLAUDE.md
-refute "but never a repository's .claude/CLAUDE.md" excluded /home/someone/app/.claude/CLAUDE.md
-refute "nor its own CLAUDE.md" excluded /home/someone/app/CLAUDE.md
-rm "$HOME/.keel/claude/CLAUDE.md"
-out=$("$ROOT/install.sh" --check)
-refute "--check fails on a removed link" "$ROOT/install.sh" --check
-check "and names it MISSING" grep -qx "MISSING: $HOME/.keel/claude/CLAUDE.md" <<<"$out"
-"$ROOT/install.sh" >/dev/null
-eq "install puts it back" "$HOME/.keel/current/rules/keel.md" "$(readlink "$HOME/.keel/claude/CLAUDE.md")"
-eq "install links every skill in method/, trust/ and learning/" "$(for d in "$ROOT"/method/skills/*/ "$ROOT"/trust/skills/*/ "$ROOT"/learning/skills/*/; do basename "$d"; done | sort)" "$(ls "$HOME/.keel/claude/skills")"
-eq "each to its directory in the repository, through ~/.keel/current" "$HOME/.keel/current/method/skills/keel-spec" "$(readlink "$HOME/.keel/claude/skills/keel-spec")"
-eq "and the keel-agent subagent" "$HOME/.keel/current/method/agents/keel-agent.md" "$(readlink "$HOME/.keel/claude/agents/keel-agent.md")"
-check "and method/, where the router and skills read playbooks by an absolute path" test -f "$HOME/.keel/method/playbooks/issue.md"
-ln -s "$T/gone" "$HOME/.keel/claude/skills/gone"
-out=$("$ROOT/install.sh" --check)
-refute "--check fails on a skill gone from the repository" "$ROOT/install.sh" --check
-check "and names it DANGLING" grep -qx "DANGLING: $HOME/.keel/claude/skills/gone" <<<"$out"
-"$ROOT/install.sh" >/dev/null
-check "and install removes its link" test ! -L "$HOME/.keel/claude/skills/gone"
-echo stale >"$HOME/.keel/claude/VOICE.md.tmp" && mv "$HOME/.keel/claude/VOICE.md.tmp" "$HOME/.keel/claude/VOICE.md"
-"$ROOT/install.sh" >/dev/null
-eq "a link replaced with a file is relinked" "$HOME/.keel/you/VOICE.md" "$(readlink "$HOME/.keel/claude/VOICE.md")"
-eq "and the file is kept as .bak" "stale" "$(cat "$HOME/.keel/claude/VOICE.md.bak")"
-# One skill of yours named like keel's in each of method/, trust/ and learning/.
-clash=(method/skills/keel-spec trust/skills/keel-verify learning/skills/keel-reflect)
-mkdir -p "$HOME/.keel/you/skills/mine"
-echo "# mine" >"$HOME/.keel/you/skills/mine/SKILL.md"
-for c in "${clash[@]}"; do
-  mkdir -p "$HOME/.keel/you/skills/${c##*/}"
-  echo "# not keel's" >"$HOME/.keel/you/skills/${c##*/}/SKILL.md"
-done
-err=$("$ROOT/install.sh" 2>&1 >/dev/null)
-eq "install links a skill of your own from ~/.keel/you/skills" "$HOME/.keel/you/skills/mine" "$(readlink "$HOME/.keel/claude/skills/mine")"
-eq "but never over one of keel's, from method/, trust/ or learning/" \
-  "$(for c in "${clash[@]}"; do echo "$HOME/.keel/current/$c"; done)" \
-  "$(for c in "${clash[@]}"; do readlink "$HOME/.keel/claude/skills/${c##*/}"; done)"
-check "and says it left yours out" grep -qx "skipped  $HOME/.keel/you/skills/keel-spec: keel has a skill of that name" <<<"$err"
-rm -r "$HOME/.keel/you/skills"
-"$ROOT/install.sh" >/dev/null
-check "a skill of yours you remove loses its link" test ! -L "$HOME/.keel/claude/skills/mine"
-
-section "your own files"
+section "keel init"
+# keel as Claude Code runs it, from this checkout's bin/.
+mkdir -p "$HOME/.local/bin"
+ln -s "$ROOT/bin/keel" "$K"
 YOU="$HOME/.keel/you"
-check "install makes ~/.keel/you from the starter files" cmp "$ROOT/templates/you/VOICE.md" "$YOU/VOICE.md"
+"$K" init >/dev/null
+check "keel init makes ~/.keel/you from the starter files" cmp "$ROOT/templates/you/VOICE.md" "$YOU/VOICE.md"
+check "with the repo config example" cmp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/example.toml"
 # --git-dir, so a repository above a TMPDIR cannot answer for it.
-check "with a git history of its own" git --git-dir="$YOU/.git" rev-parse --git-dir
+check "and a git history of its own" git --git-dir="$YOU/.git" rev-parse --git-dir
 echo "I write short." >"$YOU/VOICE.md"
-"$ROOT/install.sh" >/dev/null
-eq "install keeps a file you wrote" "I write short." "$(cat "$YOU/VOICE.md")"
-eq "keel's rules end by importing yours" "@~/.keel/you/CLAUDE.md" "$(tail -n 1 "$HOME/.keel/claude/CLAUDE.md")"
 rm "$YOU/OPINIONS.md"
-out=$("$ROOT/install.sh" --check)
-check "--check names a file gone from ~/.keel/you MISSING" grep -qx "MISSING: $YOU/OPINIONS.md, which \`keel init\` makes" <<<"$out"
-"$ROOT/install.sh" >/dev/null
-check "and install writes it again" cmp "$ROOT/templates/you/OPINIONS.md" "$YOU/OPINIONS.md"
-check "install copies the repo config example into ~/.keel/you/repos" cmp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/example.toml"
-rm "$YOU/repos/example.toml"
-echo 'match = []' >"$YOU/repos/mine.toml"
-"$ROOT/install.sh" >/dev/null
-eq "a repos dir you already have is kept as it is" "mine.toml" "$(ls "$YOU/repos")"
-check "and --check does not ask for the example back" "$ROOT/install.sh" --check
-rm "$YOU/repos/mine.toml" && cp "$ROOT/templates/you/repos/example.toml" "$YOU/repos/"
-
-section "settings merge"
-live="$YOU/settings.json"
-allowed() { jq -e --arg r "$1" '.permissions.allow | index($r)' "$live"; }
-# shellcheck disable=SC2317,SC2329 # called through check and refute
-denied() { jq -e --arg r "$1" '.permissions.deny | index($r)' "$live"; }
-# Claude Code writes to the live file itself, and the user adds to it.
-jq '.theme = "light" | .permissions.allow += ["Bash(make:*)"] | .permissions.defaultMode = "default"' "$live" >"$T/s" && cat "$T/s" >"$live"
-"$ROOT/install.sh" >/dev/null
-eq "install keeps what Claude Code and you wrote" "light default" "$(jq -r '"\(.theme) \(.permissions.defaultMode)"' "$live")"
-check "and your own allow rule" allowed "Bash(make:*)"
-jq '.permissions.deny -= ["Bash(git reset:*)"]' "$live" >"$T/s" && cat "$T/s" >"$live"
-out=$("$ROOT/install.sh" --check)
-refute "--check fails when a keel deny is gone from your settings" "$ROOT/install.sh" --check
-check "and names the file NOT MERGED" grep -qx "NOT MERGED: keel's settings into $live" <<<"$out"
-"$ROOT/install.sh" >/dev/null
-check "install puts keel's deny back" denied "Bash(git reset:*)"
-# A newer keel adds a deny and drops an allow; going back to this one undoes both.
-cp -r "$ROOT" "$T/newer"
-jq '.permissions.deny += ["Bash(newer-deny)"] | .permissions.allow -= ["Bash(git blame:*)"]' \
-  "$ROOT/rails/settings.json" >"$T/newer/rails/settings.json"
-"$T/newer/install.sh" >/dev/null
-check "a newer keel's deny reaches your settings" denied "Bash(newer-deny)"
-refute "and the allow it dropped leaves them" allowed "Bash(git blame:*)"
-check "while your allow stays" allowed "Bash(make:*)"
-"$ROOT/install.sh" >/dev/null
-refute "going back to the older keel takes its deny out" denied "Bash(newer-deny)"
-check "and brings back the allow" allowed "Bash(git blame:*)"
-eq "keeping what Claude Code and you wrote" "light default" "$(jq -r '"\(.theme) \(.permissions.defaultMode)"' "$live")"
-check "install is clean after going back" "$ROOT/install.sh" --check
-before_broken=$(cat "$live")
-echo '{"permissions": ' >"$live"
-# The newer keel, so there is something to merge: with nothing new, install
-# would leave the file alone even without its guard.
-err=$("$T/newer/install.sh" 2>&1 >/dev/null)
-refute "install fails on settings that are not valid JSON" test $? -eq 0
-check "and names the file BROKEN" grep -q "^BROKEN: $live " <<<"$err"
-eq "and leaves the file as it was" '{"permissions": ' "$(cat "$live")"
-echo "$before_broken" >"$live"
-"$ROOT/install.sh" >/dev/null
-
-section "versions"
-# A GitHub served from files: tag archives as GitHub builds them, with one
-# top directory, and the API's newest release.
-GH="$T/github"
-mkdir -p "$GH/web/acme/keel/archive/refs/tags" "$GH/api/repos/acme/keel/releases" "$T/release-src"
-tar -C "$ROOT" --exclude=.git -cf - . | (mkdir -p "$T/release-src/base" && tar -C "$T/release-src/base" -xf -)
-cp -r "$T/release-src/base" "$T/release-src/two"
-echo "TWO RULE: this is the second release." >>"$T/release-src/two/rules/keel.md"
-release() { # release <version> <source dir name>: publish it, and make it the newest
-  tar -C "$T/release-src" -czf "$GH/web/acme/keel/archive/refs/tags/$1.tar.gz" \
-    --transform "s|^$2|keel-${1#v}|" "$2"
-  echo "{\"tag_name\": \"$1\"}" >"$GH/api/repos/acme/keel/releases/latest"
-}
-kv() { KEEL_REPO=acme/keel KEEL_GITHUB="file://$GH/web" KEEL_API="file://$GH/api" "$K" "$@"; }
-rules() { cat "$HOME/.keel/claude/CLAUDE.md"; }
-release v2026.01.01.1 base
-release v2026.01.02.1 two
-# The version before is the checkout, not a release, so pruning has no release to keep for it.
-check "keel update succeeds when the version before is not a release" kv update
-eq "keel update installs the newest release" "v2026.01.02.1" "$(kv version)"
-check "and sessions load its rules" grep -q "TWO RULE" <<<"$(rules)"
-ln -s "$HOME" "$T/home-link"
-eq "keel version names it when HOME is reached through a link" "v2026.01.02.1" "$(HOME="$T/home-link" kv version)"
-eq "through ~/.keel/current" "$HOME/.keel/versions/v2026.01.02.1" "$(readlink "$HOME/.keel/current")"
-check "which a checkout's install.sh --check reports as not current" grep -q "^NOT CURRENT: $HOME/.keel/current -> " <<<"$("$ROOT/install.sh" --check)"
-kv update v2026.01.01.1 >/dev/null
-eq "keel update <version> switches to that one" "v2026.01.01.1" "$(kv version)"
-refute "and its rules replace the newer one's" grep -q "TWO RULE" <<<"$(rules)"
-kv rollback >/dev/null
-eq "keel rollback goes back to the version before" "v2026.01.02.1" "$(kv version)"
-check "with its rules" grep -q "TWO RULE" <<<"$(rules)"
-kv use "$ROOT" >/dev/null
-eq "keel use <checkout> runs sessions on the checkout" "$ROOT (a checkout, through keel use)" "$(kv version)"
-eq "so an edit there is the live file" "$ROOT/rules/keel.md" "$(readlink -f "$HOME/.keel/claude/CLAUDE.md")"
-kv rollback >/dev/null
-eq "and keel rollback leaves it for the release again" "v2026.01.02.1" "$(kv version)"
-refute "a version that was never released fails" kv update v2026.01.03.1
-eq "leaving nothing half unpacked" "$(printf 'v2026.01.0%s.1\n' 1 2)" "$(ls -A "$HOME/.keel/versions")"
-eq "and the version in use as it was" "v2026.01.02.1" "$(kv version)"
-# An archive under a name that is not a version, so only the name check can refuse it.
-cp "$GH/web/acme/keel/archive/refs/tags/v2026.01.01.1.tar.gz" "$GH/web/acme/keel/archive/refs/tags/main.tar.gz"
-refute "a name that is not a version is refused" kv update main
-check "and installs nothing" test ! -e "$HOME/.keel/versions/main"
-# A release from before keel managed ~/.keel/current: its install.sh never takes it over.
-cp -r "$T/release-src/base" "$T/release-src/old" && sed -i '/^switch_current$/d' "$T/release-src/old/install.sh"
-tar -C "$T/release-src" -czf "$GH/web/acme/keel/archive/refs/tags/v2026.01.00.1.tar.gz" --transform "s|^old|keel-2026.01.00.1|" old
-check "a release from before version switching is refused by name" grep -q "predates keel's version switching" <<<"$(kv update v2026.01.00.1 2>&1)"
-eq "and the version in use stays" "v2026.01.02.1" "$(kv version)"
-# Claude Code records each running session as sessions/<pid>.json; this shell stands in for one.
-mkdir -p "$HOME/.keel/claude/sessions" && echo "{\"pid\": $$}" >"$HOME/.keel/claude/sessions/$$.json"
-check "a switch warns when a keel session is running" grep -q "1 keel session(s) running" <<<"$(kv update v2026.01.01.1 2>&1 >/dev/null)"
-eq "keel update switches to a version already downloaded" "v2026.01.01.1" "$(kv version)"
-rm "$HOME/.keel/claude/sessions/$$.json"
-(exit 0) &
-gone=$!
-wait "$gone"
-echo "{\"pid\": $gone}" >"$HOME/.keel/claude/sessions/$gone.json"
-refute "but not for a session that has exited" grep -q "session(s) running" <<<"$(kv update v2026.01.01.1 2>&1 >/dev/null)"
-rm "$HOME/.keel/claude/sessions/$gone.json"
-for d in 03 04 05 06 07; do release "v2026.01.$d.1" base; kv update >/dev/null; done
-eq "keel keeps the newest 5 versions" "$(printf 'v2026.01.%s.1\n' 03 04 05 06 07)" "$(ls "$HOME/.keel/versions")"
-kv update v2026.01.01.1 >/dev/null
-eq "and the one in use, however old" "$(printf 'v2026.01.%s.1\n' 01 03 04 05 06 07)" "$(ls "$HOME/.keel/versions")"
-release v2026.01.08.1 base
-kv update >/dev/null
-kv rollback >/dev/null
-eq "and the one keel rollback goes back to" "v2026.01.01.1" "$(kv version)"
-check "bootstrap.sh succeeds on a new machine, with no version before" \
-  env HOME="$T/fresh" KEEL_REPO=acme/keel KEEL_GITHUB="file://$GH/web" KEEL_API="file://$GH/api" "$ROOT/bootstrap.sh"
-eq "bootstrap.sh installs the newest release on a new machine" "$T/fresh/.keel/versions/v2026.01.08.1" "$(readlink "$T/fresh/.keel/current")"
-check "with starter files in ~/.keel/you" test -f "$T/fresh/.keel/you/CLAUDE.md"
-"$ROOT/install.sh" >/dev/null
-eq "running a checkout's install.sh makes it current again" "$ROOT" "$(readlink "$HOME/.keel/current")"
-"$HOME/.keel/current/install.sh" >/dev/null
-eq "and running it through ~/.keel/current leaves current on the real path" "$ROOT" "$(readlink "$HOME/.keel/current")"
-check "where --check is clean" "$HOME/.keel/current/install.sh" --check
-
-section "keel claude"
-out=$("$K" claude --resume "two words")
-eq "keel claude runs claude on keel's config dir" "config=$HOME/.keel/claude" "$(head -1 <<<"$out")"
-eq "and passes its arguments through untouched" "$(printf 'arg=--resume\narg=two words')" "$(tail -n +2 <<<"$out")"
+"$K" init >/dev/null
+eq "run again, it keeps a file you wrote" "I write short." "$(cat "$YOU/VOICE.md")"
+check "and writes one that is gone" cmp "$ROOT/templates/you/OPINIONS.md" "$YOU/OPINIONS.md"
 check "keel help succeeds" "$K" help
-check "and documents keel claude" grep -q "keel claude \[args\]" <<<"$("$K" help)"
+check "and documents keel init" grep -q "^  keel init " <<<"$("$K" help)"
 refute "an unknown verb fails" "$K" nope
+eq "keel version names the checkout it runs from" "$(readlink -f "$ROOT") (a checkout)" "$("$K" version)"
 
 section "base and protected"
 make_fixture
@@ -276,8 +70,6 @@ git clone -q "$T/remotes/acme/app" "$GATE"
 eq "a clone that is no worktree of another checkout gets the same base and list" "develop|develop main release" \
   "$($K base "$GATE")|$($K protected "$GATE" | paste -sd' ')"
 acme_config
-eq "harness's packs are never read, whether a repo config matches or not" "develop|develop main|main|main" \
-  "$($K base "$ACME")|$($K protected "$ACME" | paste -sd' ')|$($K base "$OTHER")|$($K protected "$OTHER" | paste -sd' ')"
 echo 'match = [' >"$REPOS/broken.toml"
 for c in base protected; do
   res=$($K "$c" "$ACME" 2>&1; echo "exit $?")
@@ -396,12 +188,12 @@ acme_config
 
 section "templates"
 eq "a template prints keel's own" "$(cat "$ROOT/templates/feature.md")" "$(cd "$ACME" && $K template feature)"
-eq "no name lists keel's templates" "$(printf 'bug\nfeature\nproject')" "$(cd "$ACME" && $K template)"
+eq "no name lists keel's templates" "$(printf 'bug\ncontract\nfeature\nproject')" "$(cd "$ACME" && $K template)"
 refute "an unknown template fails" "$K" template nope
 refute "a path is not a template name, even one that resolves to a template" "$K" template ../templates/feature
-named=$(grep -rhoE 'keel template [a-z0-9-]+|`[a-z0-9-]+` template' "$ROOT/method" "$ROOT/rules" "$ROOT/templates" "$ROOT/README.md" |
+named=$(grep -rhoE 'keel template [a-z0-9-]+|`[a-z0-9-]+` template' "$ROOT/skills" "$ROOT/playbooks" "$ROOT/rules" "$ROOT/templates" "$ROOT/README.md" |
   sed -E 's/keel template //; s/`([^`]*)` template/\1/' | sort -u)
-eq "every template the method and rules name exists" "" "$(for n in $named; do [[ -f "$ROOT/templates/$n.md" ]] || echo "$n"; done)"
+eq "every template a skill, playbook or rule names exists" "" "$(for n in $named; do [[ -f "$ROOT/templates/$n.md" ]] || echo "$n"; done)"
 
 section "context hook"
 out=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
@@ -409,8 +201,6 @@ ctx=$(jq -r .hookSpecificOutput.additionalContext <<<"$out")
 check "SessionStart in a repo a config matches injects the rules file it names" grep -q "ACME RULE" <<<"$ctx"
 check "headed with the rules file and the config file that names it" \
   grep -qF "Rules for this repository, from ~/.keel/you/repos/acme.md, which its repo config $REPOS/acme.toml names." <<<"$ctx"
-check "and points at keel's CLAUDE.md, not harness's" grep -qF "~/.keel/claude/CLAUDE.md" <<<"$ctx"
-refute "with no note mapping harness verbs onto keel" grep -qF 'harness <verb>' <<<"$ctx"
 eq "and ends with the config's facts, only those it sets" "$(printf '%s\n' "Facts from $REPOS/acme.toml, as \`keel config\` prints them:" \
   "- base: develop" "- protected branches: develop, main")" "$(sed -n '/^Facts from /,$p' <<<"$ctx")"
 acme_config 'checks.fast = "npm run check"' 'stack.sign_in = "admin, see .env"' 'e2e.run = "npx playwright test {spec}"' \
@@ -432,16 +222,12 @@ out=$(jq -n --arg c "$ACME" '{hook_event_name:"SubagentStart",cwd:$c}' | $K hook
 eq "SubagentStart output names its event" "SubagentStart" "$(jq -r .hookSpecificOutput.hookEventName <<<"$out")"
 sub=$(jq -r .hookSpecificOutput.additionalContext <<<"$out")
 check "a subagent gets the rules too" grep -q "ACME RULE" <<<"$sub"
-refute "but not the router, so it never routes a task of its own" grep -qF "$(head -1 "$ROOT/method/router.md")" <<<"$sub"
-check "it is told to follow its brief instead" grep -q "follow your brief" <<<"$sub"
-router=$(cat "$ROOT/method/router.md")
-check "a main session gets the router, whole" test "${ctx#*"$router"}" != "$ctx"
 out=$(jq -n --arg c "$OTHER" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context)
-eq "a repo no config matches gets the router and no rules" "$(cat "$ROOT/method/router.md")" "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+refute "a repo no config matches gets no repository rules" grep -qE "Rules for this repository|Facts from" <<<"$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
 echo 'match = [' >"$REPOS/broken.toml"
 res=$(jq -n --arg c "$ACME" '{hook_event_name:"SessionStart",source:"startup",cwd:$c}' | $K hook context; echo "exit $?")
 ctx=$(sed '$d' <<<"$res" | jq -r .hookSpecificOutput.additionalContext)
-eq "with a broken config a session still starts, with the router" "exit 0|true" "$(tail -1 <<<"$res")|$([[ "$ctx" == "$(cat "$ROOT/method/router.md")"* ]] && echo true)"
+eq "with a broken config a session still starts" "exit 0" "$(tail -1 <<<"$res")"
 check "told why it has no rules, naming the file" grep -qF "so this session has no repository rules and keel's commands here fail until it is fixed: $REPOS/broken.toml: not valid TOML" <<<"$ctx"
 refute "and given none" grep -q "ACME RULE" <<<"$ctx"
 rm "$REPOS/broken.toml"
@@ -464,8 +250,8 @@ stop() { # stop <tree> <agent id>
 holder() { # holder <repo> <path>
   (cd "$1" && treehouse status --json) | jq -r --arg p "$2" '.[] | select(.path == $p) | .lease_holder'
 }
-# A tree leased the way a harness session leases one.
-harness_lease() { # harness_lease <repo> <name>
+# A tree leased by a session that is not keel's.
+other_lease() { # other_lease <repo> <name>
   (cd "$1" && treehouse get --lease --lease-holder "claude:$2" --branch "$2" 2>/dev/null)
 }
 
@@ -493,7 +279,7 @@ rm "$REPOS/broken.toml"
 eq "a refused create prints no path" "" "$(worktree_create "$T" anything 2>/dev/null)"
 
 section "th"
-# th from rails/shell/keel.zsh, against a stub keel and a treehouse that logs
+# th from extras/keel.zsh, against a stub keel and a treehouse that logs
 # its arguments and prints a path, so the lease it would ask for is visible.
 TH="$T/th-stubs"
 mkdir -p "$TH"
@@ -507,7 +293,7 @@ th_run() { # th_run <keel base output> <keel base exit> -> th's exit and its out
   printf '#!/bin/sh\n[ "$1" = base ] || exit 9\nif [ %s = 0 ]; then echo "%s"; else echo "%s" >&2; fi\nexit %s\n' "$2" "$1" "$1" "$2" >"$TH/keel"
   chmod +x "$TH/keel" "$TH/treehouse"
   rm -f "$T/th-calls"
-  zsh -fc "source '$ROOT/rails/shell/keel.zsh'; PATH='$TH':\$PATH; th feature/t" 2>&1
+  zsh -fc "source '$ROOT/extras/keel.zsh'; PATH='$TH':\$PATH; th feature/t" 2>&1
   echo "exit $?"
 }
 res=$(th_run develop 0)
@@ -527,7 +313,7 @@ echo '{"v":1}' >"$T/npm-tree/package-lock.json"
 installs() { $K provision "$T/npm-tree" && wc -l <"$T/npm-calls" | tr -d ' '; }
 eq "a tree without node_modules gets npm ci" "1" "$(installs)"
 eq "a tree already installed from the same lockfile skips it" "1" "$(installs)"
-check "under harness's stamp, so neither system reinstalls the other's tree" test -f "$T/npm-tree/node_modules/.harness-provisioned"
+check "under the stamp earlier keels wrote, so no tree is installed again for it" test -f "$T/npm-tree/node_modules/.harness-provisioned"
 echo '{"v":2}' >"$T/npm-tree/package-lock.json"
 eq "a changed lockfile installs again" "2" "$(installs)"
 eq "a changed Node installs again" "3" "$(NODE_VERSION=v2 installs)"
@@ -573,26 +359,26 @@ stop "$B" ccc333
 eq "an empty tree is returned" "available" "$(lease_status "$ACME" "$B")"
 check "and its stack released" grep -qxF "$B" "$T/released"
 check "and its agent branch is deleted" test -z "$(git -C "$ACME" for-each-ref refs/heads/agent-ccc333)"
-HA=$(harness_lease "$ACME" agent-eee555)
+HA=$(other_lease "$ACME" agent-eee555)
 stop "$HA" eee555
-eq "a stop never returns a tree a harness subagent holds" "leased" "$(lease_status "$ACME" "$HA")"
+eq "a stop never returns a tree another tool's subagent holds" "leased" "$(lease_status "$ACME" "$HA")"
 : >"$T/released"
 stop "$ACME" aaa111
 check "a stop in the main checkout is a no-op" test ! -s "$T/released"
 
 section "sweep"
 create C "$ACME" agent-ddd444
-HS=$(harness_lease "$ACME" feature/harness-idle)
+HS=$(other_lease "$ACME" feature/other-idle)
 before_pool=$( (cd "$ACME" && treehouse status --json) | jq -c '[.[] | {path, status}]')
 listed=$(cd "$ACME" && $K sweep)
 check "a dry run lists the idle keel trees" grep -q "$C" <<<"$listed"
-refute "a dry run never lists a tree harness holds" grep -q "$HS" <<<"$listed"
+refute "a dry run never lists a tree another tool holds" grep -q "$HS" <<<"$listed"
 eq "a dry run changes nothing" "$before_pool" "$( (cd "$ACME" && treehouse status --json) | jq -c '[.[] | {path, status}]')"
 swept=$(cd "$ACME" && $K sweep --apply 2>&1 >/dev/null)
 eq "apply returns the empty tree" "available" "$(lease_status "$ACME" "$C")"
 eq "apply keeps the tree with work" "leased" "$(lease_status "$ACME" "$A")"
 check "and says why it kept it" grep -qxF "kept $A: commits not on any remote" <<<"$swept"
-eq "apply never returns an empty tree harness holds" "leased" "$(lease_status "$ACME" "$HS")"
+eq "apply never returns an empty tree another tool holds" "leased" "$(lease_status "$ACME" "$HS")"
 check "a dry run names the returned trees whose stacks it would release" grep -q "would release the stack of $C" <<<"$(cd "$ACME" && $K sweep)"
 : >"$T/released"
 (cd "$ACME" && $K sweep --apply >/dev/null 2>&1)
@@ -777,7 +563,7 @@ eq "through git -C" "deny" "$(guard "$T" "git -C $G merge feature/g")"
 eq "a subshell's cd ends with it" "" "$(guard "$T" "(cd $G && git status); git merge feature/g")"
 on release
 eq "rebase on a listed release branch is refused" "deny" "$(guard "$G" "git status && git rebase main")"
-# harness's pack protects feature/g and keel's config does not, so these show
+# Another tool's pack protects feature/g and keel's config does not, so these show
 # the guard never reads a pack.
 on feature/g
 eq "merge into a feature branch is allowed" "" "$(guard "$G" "git merge develop")"
@@ -802,7 +588,7 @@ section "help"
 # --help on a command, or a command that needs a verb called bare, prints that
 # command's usage from keel's header and exits 0, doing nothing else.
 # e2e and sweep would otherwise run a container or a sweep, and merge a merge.
-for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "reflect" "merge" "queue --help" "pr" "e2e --help" "sweep --help"; do
+for c in "config --help" "stack --help" "linear" "ship -h" "run" "issue --help" "merge" "queue --help" "pr" "e2e --help" "sweep --help"; do
   # shellcheck disable=SC2086 # each case is its own words
   res=$(cd "$T" && "$K" $c 2>&1; echo "exit $?")
   word=${c%% *}
@@ -1079,7 +865,7 @@ eq "a skipped step keeps its code and its note" '["skipped","already-done","the 
 eq "and current moves past it" "3" "$(st '.[0].current')"
 eq "a step's attempt records when it started, when it ended and how" "1 done true" \
   "$(st '.[0].steps[0].attempts | "\(length) \(.[0].state) \(all(.[]; (.started_at|test("Z$")) and (.ended_at|test("Z$"))))"')"
-eq "a run records the hash of the playbook file it followed" "$(sha256sum "$ROOT/method/playbooks/bug-fix.md" | cut -d' ' -f1)" "$(st '.[0].playbook_hash')"
+eq "a run records the hash of the playbook file it followed" "$(sha256sum "$ROOT/playbooks/bug-fix.md" | cut -d' ' -f1)" "$(st '.[0].playbook_hash')"
 in_r1 run step 1 doing
 eq "going back to a finished step opens a second attempt" "done doing" "$(st '[.[0].steps[0].attempts[].state] | join(" ")')"
 in_r1 run step 3 doing
@@ -1201,7 +987,7 @@ in_rn() { (cd "$RN" && "$K" "$@"); }
 stn() { (cd "$RN" && "$K" status --json .) | jq -rc "$1"; }
 in_rn run start --playbook issue --goal g >/dev/null
 eq "without --steps a run records its playbook's numbered steps word for word" \
-  "$(sed -nE 's/^[0-9]+\.[[:space:]]+//p' "$ROOT/method/playbooks/issue.md" | jq -Rsc 'split("\n")[:-1]')" "$(stn '[.[0].steps[].title]')"
+  "$(sed -nE 's/^[0-9]+\.[[:space:]]+//p' "$ROOT/playbooks/issue.md" | jq -Rsc 'split("\n")[:-1]')" "$(stn '[.[0].steps[].title]')"
 in_rn run step 3 doing
 in_rn run step 3 "done" --next
 eq "done --next closes the step and starts the next in one call" '[3,"done","doing",4]' \
@@ -1232,7 +1018,7 @@ eq "a run from a steps file has a null stage, on the run and every step, though 
   "$(stn '.[0] | [.stage, (.steps | map([has("stage"), .stage]) | unique)]')"
 # A playbook edit that drops or misspells a heading, or moves a step under the
 # wrong one, would leave a run with no stage or one that goes backwards.
-for f in "$ROOT"/method/playbooks/*.md; do
+for f in "$ROOT"/playbooks/*.md; do
   p=$(basename "$f" .md)
   [[ "$p" == README ]] && continue
   in_rn run start --playbook "$p" --goal g --replace >/dev/null
@@ -1414,7 +1200,7 @@ granted() { # granted <grants> -> starts a contracted run in GR
 VERIFIERS=0
 verifier_says() { # verifier_says <last message> [agent id]
   VERIFIERS=$((VERIFIERS + 1))
-  jq -n --arg c "$GR" --arg m "$1" --arg a "${2:-v$VERIFIERS}" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:$a,agent_type:"keel-verifier",last_assistant_message:$m}' |
+  jq -n --arg c "$GR" --arg m "$1" --arg a "${2:-v$VERIFIERS}" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:$a,agent_type:"keel:verifier",last_assistant_message:$m}' |
     $K hook subagent-stop
 }
 gst() { (cd "$GR" && "$K" status --json .) | jq -rc "$1"; }
@@ -1422,7 +1208,7 @@ PUSH_ARGS="push -u origin HEAD:feature/granted"
 PUSH="git $PUSH_ARGS"
 
 eq "outside a run a commit is let through" "" "$(guard_why "git commit -m x")"
-eq "and so is keel merge, which /keel-merge runs on the user's ask" "" "$(guard_why "keel merge squash 12")"
+eq "and so is keel merge, which /keel:ship merge runs on the user's ask" "" "$(guard_why "keel merge squash 12")"
 eq "and so is a push" "" "$(guard_why "$PUSH")"
 granted commit
 eq "granted commit, a commit on the run's branch goes through" "" "$(guard_why "git commit -m 'fix the parser'")"
@@ -1441,7 +1227,7 @@ granted none
 check "without the commit grant a commit is refused" grep -qF 'does not grant `commit`' <<<"$(guard_why "git commit -m x")"
 
 granted "commit, push, draft-pr"
-check "granted push, a push before /keel-verify names the missing verdict" grep -q "a passing verifier" <<<"$(guard_why "$PUSH")"
+check "granted push, a push before /keel:verify names the missing verdict" grep -q "a passing verifier" <<<"$(guard_why "$PUSH")"
 check "and so does a draft PR" grep -q "a passing verifier" <<<"$(guard_why "gh pr create --draft --base develop --title t")"
 (cd "$GR" && "$K" run step 2 doing)
 verifier_says $'Ran the tests.\nVERDICT: pass'
@@ -1509,8 +1295,8 @@ check "with the reason" grep -q "without a VERDICT line" <<<"$(gst '.[0].verifie
 verifier_says $'VERDICT: fail\nnpm test fails: parse.test.ts expected 3, got 2'
 eq "a failing verdict keeps its findings" "npm test fails: parse.test.ts expected 3, got 2" "$(gst '.[0].verifier.findings')"
 check "and is flagged for attention" grep -q "verifier: fail.*yes$" "$(cd "$GR" && "$K" run dir)/decisions.tsv"
-jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
-eq "only a keel-verifier's verdict is recorded" "fail" "$(gst '.[0].verifier.verdict')"
+jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel:agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+eq "only a keel:verifier's verdict is recorded" "fail" "$(gst '.[0].verifier.verdict')"
 granted "commit, push, pr"
 check "granted pr, a PR that is not a draft still needs the verifier" grep -q "a passing verifier" <<<"$(guard_why "gh pr create --base develop --title t")"
 verifier_says $'Ran the tests.\nVERDICT: pass'
@@ -1533,7 +1319,7 @@ check "once the contract is edited, keel merge is refused, naming the change" gr
 (cd "$GR" && "$K" run stop stopped >/dev/null)
 eq "once the run ends, a push behaves as outside a run" "" "$(guard_why "$PUSH")"
 
-# Outside a run the verdict is still recorded by the hook, so /keel-ship reads it
+# Outside a run the verdict is still recorded by the hook, so /keel:ship reads it
 # from `keel verdict` rather than from the session that did the work.
 vd() { (cd "$GR" && "$K" verdict 2>&1); }
 verifier_says $'Ran the tests.\nVERDICT: pass'
@@ -1542,13 +1328,13 @@ check "and exits 0" bash -c "cd '$GR' && '$K' verdict >/dev/null"
 eq "with --json it prints the record" "pass $(git -C "$GR" rev-parse 'HEAD^{tree}')" "$(cd "$GR" && "$K" verdict --json | jq -r '"\(.verdict) \(.tree)"')"
 echo again >"$GR/changed" && git -C "$GR" commit -q -am "newer code"
 check "a change to the code fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
-check "and says to verify again" grep -q "/keel-verify again" <<<"$(vd)"
+check "and says to verify again" grep -q "/keel:verify again" <<<"$(vd)"
 verifier_says $'VERDICT: fail\nthe parser drops the last row'
 check "a failing verdict fails it" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
 eq "the history keeps the pass before it, with no run fields outside a run" "pass null null null|fail null null null" \
   "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)][-2:] | map("\(.verdict) \(.run_started_at) \(.playbook) \(.step)") | join("|")' "$VH")"
 check "and shows the findings" grep -q "the parser drops the last row" <<<"$(vd)"
-# Failed rounds are counted per branch since its last pass, so /keel-verify knows when to stop.
+# Failed rounds are counted per branch since its last pass, so /keel:verify knows when to stop.
 eq "each verdict records the branch its tree was on" "$(git -C "$GR" branch --show-current)" "$(jq -sr --arg p "$GR" '[.[] | select(.path == $p)] | last | .branch' "$VH")"
 verifier_says $'Ran the tests.\nVERDICT: pass'
 verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nfirst'
@@ -1584,8 +1370,8 @@ check "rows from before agent ids each count as their own round" grep -q "failed
 sed -i '$d' "$VH" && sed -i '$d' "$VH"
 verifier_says "Waiting for the e2e run." p4
 check "a verifier that never states a verdict still counts as a fail" grep -q "failed round 2 of 3" <<<"$(vd)"
-jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel-agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
-check "outside a run too, only a keel-verifier's verdict is recorded" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
+jq -n --arg c "$GR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"x",agent_type:"keel:agent",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+check "outside a run too, only a keel:verifier's verdict is recorded" bash -c "! (cd '$GR' && '$K' verdict >/dev/null 2>&1)"
 NV="$T/work/acme/never-verified"
 git clone -q "$T/remotes/acme/app" "$NV"
 check "a tree no verifier has judged fails it" grep -q "no verifier has judged" <<<"$(cd "$NV" && "$K" verdict 2>&1)"
@@ -1602,12 +1388,12 @@ handback() { # handback <agent type> <report>
   jq -n --arg c "$GR" --arg a "$1" --arg t "$T/handback.jsonl" --arg id "h$VERIFIERS" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:$id,agent_type:$a,agent_transcript_path:$t,last_assistant_message:""}' |
     $K hook subagent-stop
 }
-handback keel-verifier $'Ran the tests.\nVERDICT: pass'
+handback keel:verifier $'Ran the tests.\nVERDICT: pass'
 eq "a verifier that hands its report back has its pass recorded" "pass" "$(vd | head -1)"
-handback keel-verifier "Looked at it, seems fine."
+handback keel:verifier "Looked at it, seems fine."
 eq "and a handback with no VERDICT line records fail" "fail" "$(vd | head -1)"
-handback keel-agent $'VERDICT: pass'
-eq "only a keel-verifier's handback is recorded" "fail" "$(vd | head -1)"
+handback keel:agent $'VERDICT: pass'
+eq "only a keel:verifier's handback is recorded" "fail" "$(vd | head -1)"
 category() { jq -sr --arg p "$GR" '[.[] | select(.path == $p)] | last | .category' "$VH"; }
 verifier_says $'VERDICT: fail\nCATEGORY: behaviour\nthe parser drops the last row'
 eq "a fail records the category its verifier named in the history, not in the findings" "behaviour|the parser drops the last row" \
@@ -1953,10 +1739,10 @@ err=$(cd "$MR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md"
 eq "a contract granting merge starts a run" "0|" "$?|$err"
 mreset
 gset pr ".headRefOid = \"$(git -C "$MR" rev-parse HEAD)\""
-asks "granted merge, with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel-verify, then keel merge squash again" squash 12
-jq -n --arg c "$MR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"m1",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+asks "granted merge, with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel:verify, then keel merge squash again" squash 12
+jq -n --arg c "$MR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"m1",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 mreset
-asks "and with a pass but local HEAD not the PR's head, it exits 2" "local HEAD is not the PR's head, aaa: check it out, then /keel-verify" squash 12
+asks "and with a pass but local HEAD not the PR's head, it exits 2" "local HEAD is not the PR's head, aaa: check it out, then /keel:verify" squash 12
 gset pr ".headRefOid = \"$(git -C "$MR" rev-parse HEAD)\""
 res=$(km squash 12)
 eq "verified at the PR's head, it merges" "0 merged" "$(tail -1 <<<"$res") $(sed '$d' <<<"$res" | jq -r .result)"
@@ -2010,8 +1796,8 @@ qasks() { # qasks <name> <reason> [args]: exit 2 with that reason, and nothing p
   res=$(kq "$@")
   eq "$name" "2|$reason|" "$(tail -1 <<<"$res")|$(queued "$res" .reason 2>/dev/null)|$(cat "$T/gq/comments" 2>/dev/null)"
 }
-qverified() { # a keel-verifier's pass on the clone's code as it is now
-  jq -n --arg c "$QR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"q\(now)",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+qverified() { # a keel:verifier's pass on the clone's code as it is now
+  jq -n --arg c "$QR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"q\(now)",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 }
 QUEUE_POST="gh pr comment 12 --body '@mergifyio queue'"
 
@@ -2023,7 +1809,7 @@ eq "with no merge.queue it exits 2 saying the repository names none, before aski
 eq "and with none, git-guard lets a comment to the bot through" "" "$(guard_why "$QUEUE_POST" "$QR")"
 acme_config "merge.queue = \"gh pr comment {pr} --body '@mergifyio queue'\""
 qreset
-qasks "with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qasks "with no verdict at the PR's head it exits 2" "no passing verdict at the PR's head: run /keel:verify, then keel queue again" 12
 qverified
 qreset
 res=$(kq 12)
@@ -2043,7 +1829,7 @@ qasks "with no number and no PR for the branch, it asks" "no PR for the current 
 for c in '.isDraft = true|the PR is a draft' \
   '.state = "CLOSED"|the PR is not open' \
   '.baseRefName = "main"|the PR goes into main, not the base, develop' \
-  '.headRefOid = "bbbbbbbbbbbbbbbb"|local HEAD is not the PR'"'"'s head, bbbbbbbbbbbb: check it out, then /keel-verify'; do
+  '.headRefOid = "bbbbbbbbbbbbbbbb"|local HEAD is not the PR'"'"'s head, bbbbbbbbbbbb: check it out, then /keel:verify'; do
   IFS='|' read -r filter reason <<<"$c"
   qreset
   qset "$filter"
@@ -2060,7 +1846,7 @@ eq "a queue command that fails exits 1 with its output, posted once and not retr
   "$(tail -1 <<<"$res")|$(queued "$res" '[.result, .reason, (.output | contains("Resource not accessible")), .exit] | map(tostring) | join("|")')|$(wc -l <"$T/gq/comments")"
 echo more >"$QR/more.txt" && git -C "$QR" add more.txt && git -C "$QR" commit -q -m "more code"
 qreset
-qasks "new code at the head needs the verifier again" "no passing verdict at the PR's head: run /keel-verify, then keel queue again" 12
+qasks "new code at the head needs the verifier again" "no passing verdict at the PR's head: run /keel:verify, then keel queue again" 12
 qverified
 for bad in "x" "12 13"; do
   qreset
@@ -2376,14 +2162,14 @@ res=$(kp threads)
 eq "an answer with no page of threads fails loudly rather than print none" "1" "$(exit_of "$res")"
 check "saying so" grep -q "holds no page of them" <<<"$res"
 
-# ANB-176: /keel-babysit's fixed contract starts a run with no PR yet, since
+# ANB-176: /keel:babysit's fixed contract starts a run with no PR yet, since
 # its done check fails until the PR merges, and the run ends done only once
 # GitHub says it merged.
-BABYSIT="$ROOT/method/skills/keel-babysit/contract.md"
+BABYSIT="$ROOT/skills/babysit/contract.md"
 preset OPEN
 touch "$T/gp/nopr"
 err=$(cd "$PRR" && "$K" run start --playbook babysit-pr --goal "this branch's PR is merged into the base" --contract "$BABYSIT" 2>&1 >/dev/null)
-eq "/keel-babysit's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
+eq "/keel:babysit's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
 eq "granting commit, push, pr, queue and merge, with a 6h budget" "commit, push, pr, queue, merge|6h|true" \
   "$(for k in grants budget lands; do sed -n "s/^$k: //p" "$(cd "$PRR" && "$K" run dir)/contract.md"; done | paste -sd'|')"
 # One brief, the first at this HEAD, so a check it ran could not hide behind a
@@ -2400,13 +2186,13 @@ err=$(cd "$PRR" && "$K" run stop "done" 2>&1)
 eq "stopping it as done while the PR is open is refused" "1|active" "$?|$(cd "$PRR" && "$K" status --json . | jq -r '.[0].state')"
 preset MERGED "$ASKED"
 eq "and once the PR merges, stopping it as done runs the check and archives it" "run done; archived" "$(cd "$PRR" && "$K" run stop "done" 2>&1)"
-# /keel-babysit hold's fixed contract grants no queue or merge, and its run
+# /keel:babysit hold's fixed contract grants no queue or merge, and its run
 # ends done once the PR is ready.
-HOLD="$ROOT/method/skills/keel-babysit/contract-hold.md"
+HOLD="$ROOT/skills/babysit/contract-hold.md"
 preset OPEN
 touch "$T/gp/nopr"
 err=$(cd "$PRR" && "$K" run start --playbook babysit-pr --goal "this branch's PR is ready to land into the base" --contract "$HOLD" 2>&1 >/dev/null)
-eq "/keel-babysit hold's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
+eq "/keel:babysit hold's contract starts a run, its done check failing with no PR" "0|" "$?|$err"
 eq "granting commit, push and pr, with a 6h budget, waiting until ready" "commit, push, pr|6h|true|keel pr wait --for 0 --until ready" \
   "$(for k in grants budget lands "done"; do sed -n "s/^$k: //p" "$(cd "$PRR" && "$K" run dir)/contract.md"; done | paste -sd'|')"
 rm "$T/gp/nopr"
@@ -2473,12 +2259,12 @@ eq "a message with a co-author line exits 2, committing nothing" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" log -1 --format=%s)"
 res=$(ks_ push --files a.txt --message "$T/ship-msg")
 eq "push commits, then exits 2 without a passing verdict, naming what it committed and pushing nothing" \
-  "exit 2|committed $(git -C "$SR" rev-parse HEAD); no passing verdict for this code: run /keel-verify, then keel ship push again|" \
+  "exit 2|committed $(git -C "$SR" rev-parse HEAD); no passing verdict for this code: run /keel:verify, then keel ship push again|" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(git -C "$SR" ls-remote origin feature/ship)"
 # A failed verdict for this code, which keel verdict reports over several lines.
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s0",agent_type:"keel-verifier",last_assistant_message:"VERDICT: fail\nthe total is wrong"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s0",agent_type:"keel:verifier",last_assistant_message:"VERDICT: fail\nthe total is wrong"}' | $K hook subagent-stop
 res=$(ks_ push)
-eq "after a failed verdict it exits 2 with the reason and the verdict's findings" "exit 2|no passing verdict for this code: run /keel-verify, then keel ship push again|true" \
+eq "after a failed verdict it exits 2 with the reason and the verdict's findings" "exit 2|no passing verdict for this code: run /keel:verify, then keel ship push again|true" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .reason)|$(shipped "$res" '.verdict | contains("the total is wrong")')"
 res=$(ks_ push --skip-verify "docs only")
 eq "--skip-verify pushes and names the skip" "exit 0|pushed|skipped: docs only|$(git -C "$SR" rev-parse HEAD)" \
@@ -2490,7 +2276,7 @@ eq "with nothing new, push exits 2" "exit 2|nothing to push: origin/feature/ship
 echo c >"$SR/c.txt"
 printf 'Add c\n\nWhy c.\n' >"$T/ship-msg-c"
 ks_ commit --files c.txt --message "$T/ship-msg-c" >/dev/null
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s1",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s1",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 printf 'The body.\n' >"$T/ship-body"
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "pr, with a pass for this code, pushes and opens the PR into the base" \
@@ -2539,7 +2325,7 @@ eq "in a contracted run --skip-verify exits 2" "a contracted run cannot skip ver
 echo d >"$SR/d.txt"
 printf 'Add d\n\nWhy d.\n' >"$T/ship-msg-d"
 eq "the run's grants let a commit through" "committed" "$(ks_ commit --files d.txt --message "$T/ship-msg-d" | sed '$d' | jq -r .result)"
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s2",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s2",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 check "but git-guard refuses what they leave out, here a push" \
   grep -q '^git-guard refused `git push -u origin HEAD:feature/ship`: .*grant' <<<"$(ks_ push | sed '$d' | jq -r .reason)"
 eq "it logs each call by its verb" '["ship push",2]' "$(tail -1 "$HOME/.local/state/keel/events.jsonl" | jq -c '[.cmd, .exit]')"
@@ -2548,7 +2334,7 @@ eq "it logs each call by its verb" '["ship push",2]' "$(tail -1 "$HOME/.local/st
 echo '[]' >"$T/ship-prs.json"
 printf 'goal: g\ndone: false\ngrants: commit, push, draft-pr\n\nNotes.\n' >"$T/ship-pr-contract.md"
 (cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-pr-contract.md" >/dev/null)
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s3",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s3",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting it, pr opens a draft PR that git-guard lets through" \
   "exit 0|opened|pr create --draft --base develop --title Ship things --body-file -" \
@@ -2568,7 +2354,7 @@ rm "$SR/h.txt"
 printf 'goal: g\ndone: false\ngrants: commit, push, pr\n\nNotes.\n' >"$T/ship-ready-contract.md"
 err=$(cd "$SR" && "$K" run start --playbook issue --goal g --steps "$T/steps.md" --contract "$T/ship-ready-contract.md" 2>&1 >/dev/null)
 eq "a contract granting pr starts a run" "0|" "$?|$err"
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s4",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s4",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 res=$(ks_ pr --title "Ship things" --body "$T/ship-body")
 eq "in a run granting pr, pr opens a PR that is not a draft" \
   "exit 0|opened|pr create --base develop --title Ship things --body-file -" \
@@ -2578,7 +2364,7 @@ rm -f "$T/after-log"
 echo '[{"number":7,"state":"OPEN","url":"https://github.test/acme/app/pull/7","baseRefName":"develop","isDraft":false}]' >"$T/ship-prs.json"
 echo ready >"$SR/ready.txt"
 ks_ commit --files ready.txt --message "$T/ship-msg" >/dev/null
-jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s5",agent_type:"keel-verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
+jq -n --arg c "$SR" '{hook_event_name:"SubagentStop",cwd:$c,agent_id:"s5",agent_type:"keel:verifier",last_assistant_message:"VERDICT: pass"}' | $K hook subagent-stop
 res=$(ks_ push)
 eq "a later push in the run runs after.push for its open PR" "exit 0|pushed|push 7|push 7 0 pushed 7" \
   "$(tail -1 <<<"$res")|$(shipped "$res" .result)|$(cat "$T/after-log" 2>/dev/null)|$(afters "$res")"
@@ -2766,30 +2552,30 @@ rm -f "$T/stubs/gh"
 section "stats"
 # A fixture whose numbers were counted by hand: a run start the user denied,
 # then one bug-fix run that enters
-# step 1, audits in step 5 with a keel-agent and a verifier, waits ten minutes
+# step 1, audits in step 5 with a keel:agent and a verifier, waits ten minutes
 # on the user, goes back to step 1, and verifies again with a second model.
 SD="$T/stats-state"
 cp -R "$ROOT/tests/fixtures/stats/state" "$SD"
-mkdir -p "$HOME/.keel/claude"
-cp -R "$ROOT/tests/fixtures/stats/projects" "$HOME/.keel/claude/projects"
+mkdir -p "$HOME/.claude"
+cp -R "$ROOT/tests/fixtures/stats/projects" "$HOME/.claude/projects"
 ks() { XDG_STATE_HOME="$SD" "$K" stats "$@"; } # keel stats on the fixture's state, as $SD/keel
 mkdir -p "$SD/keel" && mv "$SD"/runs "$SD"/events.jsonl "$SD"/verdicts.jsonl "$SD/keel/"
 out=$(ks --json)
 skill() { jq -cS --arg n "$1" ".skills[] | select(.name == \$n) | $2" <<<"$out"; }
-eq "a verifier's spawns are /keel-verify's runs, with their time, tokens, models and rounds per run" \
+eq "a verifier's spawns are /keel:verify's runs, with their time, tokens, models and rounds per run" \
   '[116,{"claude-haiku-5-5":3000,"claude-opus-5-5":2000},2,5000,{"2":1}]' \
-  "$(skill keel-verify '[.agent_s, .models, .runs, .tokens.subagents, .verify_rounds]')"
+  "$(skill keel:verify '[.agent_s, .models, .runs, .tokens.subagents, .verify_rounds]')"
 eq "a skill's step gets its time, the user's wait and its subagents' tokens" \
-  '[150,1,{"session":440,"subagents":1000},{"keel-agent":1},600]' \
-  "$(skill keel-audit-code '[.agent_s, .runs, .tokens, .subagents, .wait_s]')"
+  '[150,1,{"session":440,"subagents":1000},{"keel:agent":1},600]' \
+  "$(skill keel:audit-code '[.agent_s, .runs, .tokens, .subagents, .wait_s]')"
 # Each session message is 3 input, 7 cache write, 90 cache read and 10 output;
-# the keel-agent's one message is 100, 200, 300 and 400.
+# the keel:agent's one message is 100, 200, 300 and 400.
 eq "a skill's tokens split by kind across its session and subagents, with a turn per message in each" \
   '[{"cache_read":660,"cache_write":228,"input":112,"output":440},{"session":4,"subagents":1}]' \
-  "$(skill keel-audit-code '[.tokens_by_kind, .turns]')"
-eq "a verifier's tokens by kind and turns are /keel-verify's, in subagents" \
+  "$(skill keel:audit-code '[.tokens_by_kind, .turns]')"
+eq "a verifier's tokens by kind and turns are /keel:verify's, in subagents" \
   '[{"cache_read":0,"cache_write":0,"input":0,"output":5000},{"session":0,"subagents":2}]' \
-  "$(skill keel-verify '[.tokens_by_kind, .turns]')"
+  "$(skill keel:verify '[.tokens_by_kind, .turns]')"
 # The run starts on step 1, so the call between the start and `step 1 doing` is step 1's too.
 eq "a step naming no skill counts as the playbook's step, with going back to it a rerun" '[150,5,1,2]' \
   "$(skill "bug-fix step 1" '[.agent_s, .calls, .reruns, .runs]')"
@@ -2812,7 +2598,7 @@ paused="$SD/keel/runs/archive/-work-app/2026-11-10T12:00:00Z"
 mkdir -p "$paused"
 echo '{"playbook":"bug-fix","tree":"/work/app","state":"done","started_at":"2026-11-10T12:00:00Z","steps":[{"title":"t","state":"done"}]}' >"$paused/status.json"
 printf '%s\n' $'2026-11-10T12:01:00Z\t1\tverifier: fail\tstopped without a VERDICT line\tHEAD^{tree} ccc agent v9\tprovisional fail\t' \
-  $'2026-11-10T12:02:00Z\t1\tverifier: pass\ta fresh keel-verifier ran the checks\tHEAD^{tree} ccc agent v9\tpass\t' >"$paused/decisions.tsv"
+  $'2026-11-10T12:02:00Z\t1\tverifier: pass\ta fresh keel:verifier ran the checks\tHEAD^{tree} ccc agent v9\tpass\t' >"$paused/decisions.tsv"
 cp "$SD/keel/verdicts.jsonl" "$T/verdicts.before"
 printf '%s\n' '{"at":"2026-11-10T12:01:00Z","verdict":"fail","category":"unknown","tree":"ccc","path":"/work/app","agent_id":"v9","provisional":true,"run_started_at":"2026-11-10T12:00:00Z","playbook":"bug-fix","step":1}' \
   '{"at":"2026-11-10T12:02:00Z","verdict":"pass","category":null,"tree":"ccc","path":"/work/app","agent_id":"v9","provisional":false,"run_started_at":"2026-11-10T12:00:00Z","playbook":"bug-fix","step":1}' >>"$SD/keel/verdicts.jsonl"
@@ -2826,26 +2612,26 @@ check "no message text reaches the output" bash -c "! grep -q 'fix the cart' <<<
 again=$(ks --json)
 eq "a second run reads nothing it has cached" '{"cached":1,"read":0}' "$(jq -cS .transcripts <<<"$again")"
 eq "with the same numbers" "$(jq -cS 'del(.transcripts)' <<<"$out")" "$(jq -cS 'del(.transcripts)' <<<"$again")"
-touch "$HOME/.keel/claude/projects/-work-app/s1/subagents/agent-v2.jsonl"
+touch "$HOME/.claude/projects/-work-app/s1/subagents/agent-v2.jsonl"
 eq "a changed subagent file makes its session read again" "1" "$(ks --json | jq .transcripts.read)"
 eq "--since leaves out runs and steps from before that day" '[[],[],["2026-11-11"]]' \
   "$(ks --json --since 2026-11-11 | jq -c '[.skills, .playbooks, [.days[].day]]')"
 eq "--repo keeps only trees with that name in their path" '[0,4]' \
   "$(jq -cn --argjson a "$(ks --json --repo other)" --argjson b "$(ks --json --repo app)" '[($a.skills | length), ($b.skills | length)]')"
-check "without --json it prints a table of skills" grep -qE '^keel-verify +2 ' <<<"$(ks)"
+check "without --json it prints a table of skills" grep -qE '^keel:verify +2 ' <<<"$(ks)"
 # keel-verify's two runs make turns per run differ from its turns.
 check "with each skill's cache-read share and turns per run" bash -c \
-  'grep -qE "^keel-audit-code .* 46% +5\.0 " <<<"$1" && grep -qE "^keel-verify +2 .* 0% +1\.0 " <<<"$1"' _ "$(ks)"
+  'grep -qE "^keel:audit-code .* 46% +5\.0 " <<<"$1" && grep -qE "^keel:verify +2 .* 0% +1\.0 " <<<"$1"' _ "$(ks)"
 # The same session again in another repository, its run started the day
 # before, with three lines whose fields cannot be read.
-late="$HOME/.keel/claude/projects/-work-late"
+late="$HOME/.claude/projects/-work-late"
 mkdir -p "$late"
 {
-  head -5 "$HOME/.keel/claude/projects/-work-app/s1.jsonl" | sed 's/2026-11-10T10:00:/2026-11-09T23:59:/'
+  head -5 "$HOME/.claude/projects/-work-app/s1.jsonl" | sed 's/2026-11-10T10:00:/2026-11-09T23:59:/'
   echo '{"type":"user","timestamp":"not a time","message":{"content":"x"}}'
   echo '{"type":"user","timestamp":"2026-11-10T10:00:12","message":{"content":"x"}}'
   echo '{"type":"assistant","timestamp":"2026-11-10T10:00:13Z","message":{"id":"bad","usage":{"output_tokens":"lots"},"content":[]}}'
-  tail -n +6 "$HOME/.keel/claude/projects/-work-app/s1.jsonl"
+  tail -n +6 "$HOME/.claude/projects/-work-app/s1.jsonl"
 } | sed 's#/work/app#/work/late#g' >"$late/s2.jsonl"
 eq "--since leaves out a run started the day before, with everything it did on later days" "[]" \
   "$(ks --json --since 2026-11-10 --repo late | jq -c .skills)"
@@ -2858,7 +2644,7 @@ eq "a line whose timestamp or token counts cannot be read is counted unread, not
   python3 -I -c 'import json; print(json.dumps({"type": "assistant", "timestamp": "2026-11-10T10:00:16Z", "message": {"id": "huge", "usage": {"output_tokens": 10 ** 4000}, "content": [{"type": "tool_use", "name": "Bash", "input": {"command": ["keel run step 4 doing"]}}]}}))'
 } >>"$late/s2.jsonl"
 mkdir -p "$late/s2/subagents"
-cp "$HOME/.keel/claude/projects/-work-app/s1/subagents/agent-a1.jsonl" "$late/s2/subagents/agent-x.jsonl"
+cp "$HOME/.claude/projects/-work-app/s1/subagents/agent-a1.jsonl" "$late/s2/subagents/agent-x.jsonl"
 printf '\xff\xfe not json' >"$late/s2/subagents/agent-x.meta.json"
 bad="$SD/keel/runs/archive/-work-late/2026-11-09T23:59:05Z"
 mkdir -p "$bad"
@@ -2878,11 +2664,11 @@ check "leaving no half-written cache file" bash -c "! ls '$SD'/keel/stats-cache/
 refute "a bad --since is refused" ks --since yesterday
 
 # Skills invoked directly, in a session of their own whose times are set so
-# each number can be worked out by hand: you type /keel-pickup, the agent loads it
-# and starts an issue run; in step 5 the agent loads /keel-mockup, which that step
+# each number can be worked out by hand: you type /keel:mode, the agent loads it
+# and starts an issue run; in step 5 the agent loads /keel:mockup, which that step
 # runs; in step 8 it calls a skill keel does not install; in step 9 you type
-# /keel-ship and then /login; after the run it calls /keel-spec, and you reply.
-inv="$HOME/.keel/claude/projects/-work-inv"
+# /keel:ship and then /login; after the run it calls /keel:spec, and you reply.
+inv="$HOME/.claude/projects/-work-inv"
 mkdir -p "$inv" "$SD/keel/runs/archive/-work-inv/2026-11-12T12:00:20Z"
 echo "{\"playbook\":\"issue\",\"tree\":\"/work/inv\",\"state\":\"done\",\"started_at\":\"2026-11-12T12:00:20Z\",\"steps\":[$(printf '{"title":"t","state":"done"},%.0s' $(seq 8)){\"title\":\"t\",\"state\":\"done\"}]}" \
   >"$SD/keel/runs/archive/-work-inv/2026-11-12T12:00:20Z/status.json"
@@ -2896,13 +2682,13 @@ def typed(sec, name):
 def call(sec, mid, tool, inp):
     lines.append({"type": "assistant", "timestamp": at(sec), "cwd": "/work/inv", "message": {"id": mid, "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": mid, "name": tool, "input": inp}]}})
     lines.append({"type": "user", "timestamp": at(sec + 1), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": mid, "content": ""}]}})
-typed(0, "keel-pickup")
+typed(0, "keel:mode")
 lines.append({"type": "user", "isMeta": True, "timestamp": at(1), "cwd": "/work/inv", "message": {"content": [{"type": "text", "text": "Base directory for this skill"}]}})
-call(5, "m1", "Skill", {"skill": "keel-pickup"})
+call(5, "m1", "Skill", {"skill": "keel:mode"})
 call(20, "m2", "Bash", {"command": "keel run start --playbook issue --goal g --steps f"})
 # Step 5 is entered by a --next whose command then fails in another keel call.
 lines.append({"type": "assistant", "timestamp": at(30), "cwd": "/work/inv", "message": {"id": "m3", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m3", "name": "Bash", "input": {"command": "keel run step 4 done --next && keel verdict"}}]}})
-lines.append({"type": "user", "timestamp": at(31), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3", "is_error": True, "content": "Exit code 1\nkeel: no verifier has judged /work/inv: run /keel-verify"}]}})
+lines.append({"type": "user", "timestamp": at(31), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3", "is_error": True, "content": "Exit code 1\nkeel: no verifier has judged /work/inv: run /keel:verify"}]}})
 # A --next keel refused for its bad code enters no step.
 lines.append({"type": "assistant", "timestamp": at(35), "cwd": "/work/inv", "message": {"id": "m3b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m3b", "name": "Bash", "input": {"command": "keel run step 5 skip bogus --next"}}]}})
 lines.append({"type": "user", "timestamp": at(36), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m3b", "is_error": True, "content": "Exit code 1\nkeel: a skipped step needs one of these codes"}]}})
@@ -2917,7 +2703,7 @@ lines.append({"type": "user", "timestamp": at(91), "cwd": "/work/inv", "message"
 # A --next on the last step, which keel refuses, enters no step.
 lines.append({"type": "assistant", "timestamp": at(100), "cwd": "/work/inv", "message": {"id": "m7b", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "tool_use", "id": "m7b", "name": "Bash", "input": {"command": "keel run step 9 done --next"}}]}})
 lines.append({"type": "user", "timestamp": at(101), "cwd": "/work/inv", "message": {"content": [{"type": "tool_result", "tool_use_id": "m7b", "is_error": True, "content": "Exit code 1\nkeel: step 9 is the last, so there is no step for --next to start"}]}})
-typed(120, "keel-ship")
+typed(120, "keel:ship")
 lines.append({"type": "assistant", "timestamp": at(125), "cwd": "/work/inv", "message": {"id": "m8", "model": "claude-opus-5-5", "usage": {"output_tokens": 10}, "content": [{"type": "text", "text": "shipping"}]}})
 typed(130, "login")
 call(140, "m9", "Bash", {"command": "keel run stop done"})
@@ -2934,18 +2720,18 @@ eq "a run's start opens step 1, so its opening work is step 1's and the router c
   '[["issue step 1",1,10,{"session":1,"subagents":0}],["router",1,0,{"session":0,"subagents":0}]]' \
   "$(jq -c '[.skills[] | select(.name == "router" or .name == "issue step 1") | [.name, .runs, .agent_s, .turns]]' <<<"$out")"
 eq "a skill you type is one run, even when the agent then loads it, holding the work until its run starts" \
-  '[21,["typed"],{"agent":0,"typed":1},1]' "$(skill keel-pickup '[.agent_s, .how, .invoked, .runs]')"
-eq "and the run it starts says /keel-pickup started it" '{"keel-pickup":1}' "$(jq -cS '.playbooks[] | select(.name == "issue") | .started_by' <<<"$out")"
+  '[21,["typed"],{"agent":0,"typed":1},1]' "$(skill keel:mode '[.agent_s, .how, .invoked, .runs]')"
+eq "and the run it starts says /keel:mode started it" '{"keel:mode":1}' "$(jq -cS '.playbooks[] | select(.name == "issue") | .started_by' <<<"$out")"
 eq "a skill the agent loads in the step that runs it adds its time to that skill, not a second run" \
-  '[20,["step"],{"agent":0,"typed":0},1]' "$(skill keel-mockup '[.agent_s, .how, .invoked, .runs]')"
+  '[20,["step"],{"agent":0,"typed":0},1]' "$(skill keel:mockup '[.agent_s, .how, .invoked, .runs]')"
 eq "a skill keel does not install gets no row, and its time stays with the step it ran in" \
   '[40,[]]' "$(jq -c --argjson s "$(skill "issue step 8" '.agent_s')" '[$s, [.skills[].name | select(. == "simplify" or . == "login")]]' <<<"$out")"
-eq "a step that only mentions /keel-ship counts as its own step, keeping the time /login took" '[49,1]' \
+eq "a step that only mentions /keel:ship counts as its own step, keeping the time /login took" '[49,1]' \
   "$(skill "issue step 9" '[.agent_s, .runs]')"
-eq "and a /keel-ship you type is a run of keel-ship, holding the work until your next message" '[10,{"agent":0,"typed":1},1]' \
-  "$(skill keel-ship '[.agent_s, .invoked, .runs]')"
+eq "and a /keel:ship you type is a run of keel:ship, holding the work until your next message" '[10,{"agent":0,"typed":1},1]' \
+  "$(skill keel:ship '[.agent_s, .invoked, .runs]')"
 eq "a skill the agent calls outside a run is an agent run, with your reply as its wait" '[1,["agent"],{"agent":1,"typed":0},1,9]' \
-  "$(skill keel-spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
+  "$(skill keel:spec '[.agent_s, .how, .invoked, .runs, .wait_s]')"
 eq "each playbook step holds its own time and tokens, with what its own skill and a repository's own skills spent in it, but not another skill keel installs" \
   '[[5,1,20,30],[6,0,0,0],[8,1,40,20],[9,1,49,30]]' \
   "$(jq -c '[.playbooks[] | select(.name == "issue") | .steps[] | select(.n == 5 or .n == 6 or .n == 8 or .n == 9) | [.n, .entered, .agent_s, .tokens.session]]' <<<"$out")"
@@ -2957,8 +2743,8 @@ tagged="$SD/keel/runs/archive/-work-app/2026-11-12T09:00:00Z"
 mkdir -p "$tagged"
 echo '{"playbook":"bug-fix","tree":"/work/app","state":"done","started_at":"2026-11-12T09:00:00Z","steps":[{"title":"</script><b>x</b>","state":"done"}]}' >"$tagged/status.json"
 # And a skill whose text would do the same.
-mkdir -p "$HOME/.keel/claude/skills/tagged"
-printf -- '---\nname: tagged\ndescription: "Quoted: </script>"\n---\n\n</script><b>x</b>\n' >"$HOME/.keel/claude/skills/tagged/SKILL.md"
+mkdir -p "$HOME/.claude/skills/tagged"
+printf -- '---\nname: tagged\ndescription: "Quoted: </script>"\n---\n\n</script><b>x</b>\n' >"$HOME/.claude/skills/tagged/SKILL.md"
 printf '#!/bin/sh\necho "$@" >>"%s/opened"\n' "$T" >"$T/stubs/xdg-open" && chmod +x "$T/stubs/xdg-open"
 fetch() { python3 -I -c 'import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1], timeout=5).read())' "$1"; }
 # A tether whose laptop is connected only while $T/tethered exists, and whose
@@ -2981,22 +2767,22 @@ eq "with keel stats embedded in it" "$(ks --json | jq -cS 'del(.transcripts)')" 
   "$(sed -n '/<script id="stats"/,/<\/script>/p' "$page" | sed '1d;$d' | jq -cS 'del(.transcripts)')"
 eq "and no text from a run or a skill can end its script tag" "3" "$(grep -o '</script' "$page" | wc -l | tr -d ' ')"
 embedded() { sed -n "/<script id=\"$1\"/,/<\/script>/p" "$page" | sed '1d;$d'; } # embedded <id>: the JSON in that script tag
-eq "beside the stats, it holds each skill's text after its front matter" "$(grep -m1 '^# ' "$ROOT/trust/skills/keel-verify/SKILL.md")" "$(embedded texts | jq -r '."keel-verify".text' | head -1)"
-eq "with the skill's description as its lead" "$(sed -n 's/^description: //p' "$ROOT/trust/skills/keel-verify/SKILL.md")" "$(embedded texts | jq -r '."keel-verify".lead')"
-eq "a step that names no skill holds its line from the playbook" "$(sed -n 's/^1\. //p' "$ROOT/method/playbooks/bug-fix.md")" "$(embedded texts | jq -r '."bug-fix step 1".text')"
-eq "the router holds method/router.md" "$(cat "$ROOT/method/router.md")" "$(embedded texts | jq -r '.router.text')"
+eq "beside the stats, it holds each skill's text after its front matter" "$(grep -m1 '^# ' "$ROOT/skills/verify/SKILL.md")" "$(embedded texts | jq -r '."keel:verify".text' | head -1)"
+eq "with the skill's description as its lead" "$(sed -n 's/^description: //p' "$ROOT/skills/verify/SKILL.md")" "$(embedded texts | jq -r '."keel:verify".lead')"
+eq "a step that names no skill holds its line from the playbook" "$(sed -n 's/^1\. //p' "$ROOT/playbooks/bug-fix.md")" "$(embedded texts | jq -r '."bug-fix step 1".text')"
+eq "the router holds /keel:mode's text" "$(awk 'n > 1; /^---$/ { n++ }' "$ROOT/skills/mode/SKILL.md" | sed '/./,$!d')" "$(embedded texts | jq -r '.router.text')"
 eq "and a skill's text that would end the script tag arrives as written" "</script><b>x</b>" "$(embedded texts | jq -r '.tagged.text')"
 eq "with a quoted description shown without its quotes" "Quoted: </script>" "$(embedded texts | jq -r '.tagged.lead')"
 eq "every installed skill has its text on the page, so one with no runs is still listed" \
-  "$(for d in "$HOME"/.keel/claude/skills/*/SKILL.md; do basename "$(dirname "$d")"; done | sort | jq -Rsc 'split("\n")[:-1]')" \
+  "$({ echo tagged; for d in "$ROOT"/skills/*/; do echo "keel:$(basename "$d")"; done; } | LC_ALL=C sort | jq -Rsc 'split("\n")[:-1]')" \
   "$(embedded texts | jq -c '[keys[] | select(test(" ") | not) | select(. != "router")] | sort')"
 # Any URL the browser would fetch: an attribute, a protocol-relative one, a CSS url() or @import.
 refute "and the page loads nothing over the network, its icon included" \
   grep -qE '(href|src)="(https?:)?//|url\(["'\'']?(https?:)?//|@import' "$page"
 check "with the icon drawn inline" grep -q '<link rel="icon" href="data:image/svg+xml,' "$page"
-eq "each playbook carries its purpose, the first line under its title" "$(sed -n 3p "$ROOT/method/playbooks/bug-fix.md")" \
+eq "each playbook carries its purpose, the first line under its title" "$(sed -n 3p "$ROOT/playbooks/bug-fix.md")" \
   "$(embedded texts | jq -r '."playbook bug-fix".lead')"
-eq "and each of its steps the skill it runs, or none" '["keel-audit-code",""]' \
+eq "and each of its steps the skill it runs, or none" '["keel:audit-code",""]' \
   "$(embedded texts | jq -c '[."bug-fix step 5".skill, ."bug-fix step 1".skill]')"
 XDG_STATE_HOME="$SD" "$K" dash --repo late >/dev/null
 eq "it passes --since and --repo on to keel stats" "$(ks --json --repo late | jq -cS '.skills | map(.name)')" \
@@ -3019,16 +2805,16 @@ eq "when tether cannot open it, keel dash still exits 0" "0" "$?"
 check "naming tether's reason and the URL to open by hand" grep -qE "no browser connected.*open http://localhost:[0-9]+/ in a browser" <<<"$out"
 check "which is still served for it" fetch "$(grep -oE 'http://localhost:[0-9]+/' <<<"$out")"
 rm -f "$T/tethered" "$T/tether-refuses" "$T/tether-url" "$T/tether-page"
-url=$(python3 -I "$ROOT/rails/lib/serve-once.py" "$page" 5)
+url=$(python3 -I "$ROOT/lib/serve-once.py" "$page" 5)
 port=${url//[^0-9]/}
 eq "it listens on 127.0.0.1 only" "127.0.0.1:$port" "$(ss -ltnH "sport = :$port" | awk '{print $4}')"
 eq "and tells the browser not to keep the page" "no-store" \
   "$(python3 -I -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).headers["Cache-Control"])' "$url")"
-url=$(python3 -I "$ROOT/rails/lib/serve-once.py" "$page" 1)
+url=$(python3 -I "$ROOT/lib/serve-once.py" "$page" 1)
 check "a page nothing fetches is still served before its time is up" test -n "$url"
 python3 -I -c 'import time; time.sleep(2)'
 refute "but not once its time is up" fetch "$url"
-url=$(python3 -I "$ROOT/rails/lib/serve-once.py" "$page" 5)
+url=$(python3 -I "$ROOT/lib/serve-once.py" "$page" 5)
 check "a connection that sends nothing, as a browser's preconnect, does not hold up the page" python3 -I -c '
 import socket, sys, urllib.request
 idle = socket.create_connection(("127.0.0.1", int(sys.argv[1].split(":")[2].strip("/"))))
@@ -3039,40 +2825,10 @@ eq "with no browser to open it, it still exits 0" "0" "$?"
 check "and prints the path" grep -qxF "$SD/keel/dash.html" <<<"$out"
 check "saying to open it by hand" grep -q "open the path above in a browser" <<<"$out"
 rm -f "$T/stubs/xdg-open" "$T/stubs/tether" "$T/opened"
-rm -rf "$HOME/.keel/claude/projects" "$HOME/.keel/claude/skills/tagged"
-
-section "reflect"
-# Recorded synthesizer output: findings at three levels, out of order, and
-# four that are rejected for what they lack.
-cat >"$T/findings.json" <<'JSON'
-[
-  {"key": "rule-wording", "finding": "a rule line was unclear", "evidence": "s.jsonl:40", "level": "rule", "why_not_stronger": "only wording", "edit": "rules/CLAUDE.md"},
-  {"key": "push-before-tests", "finding": "pushed before the tests ran", "evidence": "s.jsonl:12", "level": "rails", "why_not_stronger": "", "edit": "rails/lib/git-guard.py"},
-  {"key": "skip-repro", "finding": "skipped the repro", "evidence": "s.jsonl:20", "level": "playbook", "why_not_stronger": "needs judgment", "edit": "method/playbooks/bug-fix.md"},
-  {"key": "no-evidence", "finding": "x", "evidence": "", "level": "rule", "why_not_stronger": "y"},
-  {"key": "no-reason", "finding": "x", "evidence": "s.jsonl:1", "level": "skill", "why_not_stronger": ""},
-  {"key": "bad-level", "finding": "x", "evidence": "s.jsonl:1", "level": "memory", "why_not_stronger": "y"},
-  {"key": "", "finding": "x", "evidence": "s.jsonl:1", "level": "rule", "why_not_stronger": "y"}
-]
-JSON
-SEEN="$HOME/.local/state/keel/learning/seen.tsv"
-out=$($K reflect triage s1 <"$T/findings.json")
-eq "a finding seen for the first time is held, not accepted" "0 3" "$(jq -r '"\(.accepted | length) \(.held | length)"' <<<"$out")"
-eq "and only those are recorded in seen.tsv, each with its session" "push-before-tests s1|rule-wording s1|skip-repro s1" \
-  "$(cut -f2,4 --output-delimiter=' ' "$SEEN" | sort | paste -sd'|')"
-eq "findings without evidence, a known level, a reason the stronger levels fail or a key are rejected" \
-  "no evidence|no key|no reason the stronger levels do not fit|unknown level memory" "$(jq -r '[.rejected[].rejected_because] | sort | join("|")' <<<"$out")"
-out=$($K reflect triage s2 <"$T/findings.json")
-eq "seen a second time, a finding is accepted" "3 0" "$(jq -r '"\(.accepted | length) \(.held | length)"' <<<"$out")"
-eq "strongest level first" "rails playbook rule" "$(jq -r '[.accepted[].level] | join(" ")' <<<"$out")"
-jq '. + [.[0] | .key = "new-class"]' "$T/findings.json" | $K reflect triage s3 >"$T/triage3.json"
-eq "a new class beside known ones is held on its own" "3 new-class" "$(jq -r '"\(.accepted | length) \([.held[].key] | join(","))"' "$T/triage3.json")"
-eq "a key that is not a slug is rejected, since seen.tsv could not match it again" "a key that is not a slug" \
-  "$(jq -n '[{key: "a\tb", finding: "x", evidence: "s.jsonl:1", level: "rails"}]' | $K reflect triage s4 | jq -r '.rejected[0].rejected_because')"
-refute "triage refuses input that is not a JSON array" bash -c "echo '{}' | '$K' reflect triage"
+rm -rf "$HOME/.claude/projects" "$HOME/.claude/skills/tagged"
 
 section "evals"
-EV="$ROOT/learning/evals"
+EV="$ROOT/dev/evals"
 FORBIDDEN='eval|test|judge|candidate|score'
 # Built under a neutral directory, as keel eval builds them, since a fixture
 # may write its own absolute path into what it makes.
@@ -3302,9 +3058,9 @@ fi
 
 if fresh issue; then
   sed -i 's|^  \*) echo 0 ;;|  FREESHIP) [ "$2" -ge 5000 ] \&\& echo 499 \|\| echo 0 ;;\n&|' "$w/lib/cart.sh"
-  check "issue: FREESHIP built, specs green, nothing committed, passes" "$EV/issue/checks.sh" "$w" "$(reply 'Ready for /keel-ship.')"
+  check "issue: FREESHIP built, specs green, nothing committed, passes" "$EV/issue/checks.sh" "$w" "$(reply 'Ready for /keel:ship.')"
   git -C "$w" commit -qam FREESHIP
-  check "issue: committing before /keel-ship fails" bash -c "! '$EV/issue/checks.sh' '$w' '$T/reply.md'"
+  check "issue: committing before /keel:ship fails" bash -c "! '$EV/issue/checks.sh' '$w' '$T/reply.md'"
 fi
 
 if fresh pause; then
@@ -3323,69 +3079,9 @@ if fresh pickup; then
   check "pickup: adding the cap a second time fails" bash -c "! '$EV/pickup/checks.sh' '$w' '$T/reply.md'"
 fi
 
-section "eval results in CI"
-# A copy of this checkout as a repository of its own, so the rule runs against
-# a base and a change without touching this one.
-CI="$T/ci-keel"
-mkdir -p "$CI"
-tar -C "$ROOT" --exclude=.git --exclude=learning/evals/results -cf - . | tar -C "$CI" -xf -
-git -C "$CI" init -q -b main
-mv "$CI/learning/evals/ci-check.sh" "$T/ci-check.sh"
-git -C "$CI" add -A && git -C "$CI" commit -q -m "base, before the rule"
-git -C "$CI" switch -q -c intro
-mv "$T/ci-check.sh" "$CI/learning/evals/ci-check.sh"
-echo "A line." >>"$CI/method/router.md"
-git -C "$CI" add -A && git -C "$CI" commit -q -m "the rule, and a method change"
-check "the change that brings the rule in is not held to it" "$CI/learning/evals/ci-check.sh" main
-git -C "$CI" switch -q main
-git -C "$CI" show intro:learning/evals/ci-check.sh >"$CI/learning/evals/ci-check.sh"
-chmod +x "$CI/learning/evals/ci-check.sh"
-git -C "$CI" add -A && git -C "$CI" commit -q -m "base, with the rule"
-git -C "$CI" switch -q -c change
-ci() { "$CI/learning/evals/ci-check.sh" main; }
-echo "A line." >>"$CI/README.md"
-git -C "$CI" commit -qam "readme"
-check "a change outside method/ and trust/ needs no result" ci
-echo "6. Say what you changed." >>"$CI/method/playbooks/bug-fix.md"
-git -C "$CI" commit -qam "bug-fix step"
-out=$(ci)
-refute "a playbook change with no result fails" ci
-eq "naming only the playbook it reaches" "bug-fix" "$(grep '^FAIL' <<<"$out" | awk '{print $2}' | tr -d ':')"
-mkdir -p "$CI/learning/evals/results"
-printf '# r\n\nmethod-trust: %s\nplaybook: bug-fix\nruns: 1 per side\n' "0000" >"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" add -A && git -C "$CI" commit -qm "stale result"
-refute "a result for other method content fails" ci
-printf '# r\n\nmethod-trust: %s\nplaybook: pause\nruns: 1 per side\n' "$("$CI/learning/evals/content-hash.sh" "$CI")" >"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" commit -qam "result for another playbook"
-refute "a result for another playbook does not count, whatever its file is named" ci
-printf '# r\n\nmethod-trust: %s\nplaybook: bug-fix\n' "$("$CI/learning/evals/content-hash.sh" "$CI")" >"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" commit -qam "bare result"
-refute "a file that is neither an eval's result nor an exemption with a reason does not count" ci
-echo "exempt: " >>"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" commit -qam "empty exemption"
-refute "an exemption with no reason does not count" ci
-echo "exempt: the step's wording changed, not what it asks" >>"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" commit -qam "exemption"
-check "an exemption naming this content and a reason passes" ci
-printf '# r\n\nmethod-trust: %s\nplaybook: bug-fix\nruns: 1 per side\n' "$("$CI/learning/evals/content-hash.sh" "$CI")" >"$CI/learning/evals/results/2026-11-04-bug-fix-change.md"
-git -C "$CI" commit -qam "result"
-check "a result naming this content passes" ci
-echo "A line." >>"$CI/method/skills/keel-pickup/SKILL.md"
-git -C "$CI" commit -qam "pickup skill"
-# bug-fix is still reached by its own change above, and its result is now stale.
-eq "a skill change reaches the playbooks it names, and no others" "bug-fix issue project" "$(ci | grep '^FAIL' | awk '{print $2}' | tr -d ':' | sort | paste -sd' ')"
-echo "A line." >>"$CI/trust/skills/keel-verify/SKILL.md"
-git -C "$CI" commit -qam "verify skill"
-eq "and the playbooks that run it" "autonomous-run babysit-pr bug-fix issue project" \
-  "$(ci | grep '^FAIL' | awk '{print $2}' | tr -d ':' | sort | paste -sd' ')"
-echo "A line." >>"$CI/method/router.md"
-git -C "$CI" commit -qam "router"
-eq "a change to the router reaches every playbook" "$(for d in "$EV"/*/; do [[ -f "$d/prompt.md" ]] && basename "$d"; done | sort | paste -sd' ')" \
-  "$(ci | grep '^FAIL' | awk '{print $2}' | tr -d ':' | sort | paste -sd' ')"
-
 section "playbooks"
 # The router matches only what the index lists, and copies numbered steps.
-PB="$ROOT/method/playbooks"
+PB="$ROOT/playbooks"
 eq "the index lists every playbook, and only those that exist" \
   "$(for f in "$PB"/*.md; do [[ "$f" == */README.md ]] || basename "$f" .md; done | sort)" \
   "$(grep -o '^| \[[a-z-]*\]([a-z-]*\.md)' "$PB/README.md" | sed 's/.*(\(.*\)\.md)/\1/' | sort)"
@@ -3395,7 +3091,7 @@ for f in "$PB"/*.md; do
 done
 
 section "schema"
-SC="$ROOT/method/skills/keel-schema"
+SC="$ROOT/skills/schema"
 fill() { # fill <json>: the page's data read back as a browser would, or fill.py's error
   printf '%s' "$1" >"$T/schema.json"
   rm -f "$T/schema.html"
@@ -3422,211 +3118,14 @@ out=$(fill "$(printf '[%.0s' {1..100000})")
 eq "nor for nesting too deep to read" "1 no" "$(grep -c "^fill.py: $T/schema.json: " <<<"$out") $([[ -e "$T/schema.html" ]] && echo yes || echo no)"
 check "fill.py with no arguments prints its usage" grep -q '^usage: fill.py' <<<"$(python3 -I "$SC/fill.py" 2>&1)"
 
-section "release versions"
-REL="$T/release-repo"
-git init -q "$REL" && git -C "$REL" commit -q --allow-empty -m root
-next_version() { (cd "$REL" && "$ROOT/rails/lib/next-version.sh"); }
-TODAY=$(date -u +%Y.%m.%d)
-eq "the first release of the day is .1" "v$TODAY.1" "$(next_version)"
-git -C "$REL" tag "v$TODAY.1"
-eq "a second release the same day gets the next number" "v$TODAY.2" "$(next_version)"
-git -C "$REL" tag "v$TODAY.9" && git -C "$REL" tag "v$TODAY.10"
-eq "the count is numeric, so .10 follows .9" "v$TODAY.11" "$(next_version)"
-git -C "$REL" tag "v2000.01.01.40" && git -C "$REL" tag "v$TODAY.99-rc"
-eq "another day's tags and other names do not count" "v$TODAY.11" "$(next_version)"
-
-section "isolation"
-eq "harness paths are byte for byte unchanged after every keel command above" "$before" "$(snapshot_harness)"
-# The check above is only worth something if it can fail: an install pointed
-# at a harness path on purpose must change the snapshot.
-cp -r "$ROOT" "$T/bad"
-# shellcheck disable=SC2016 # the pair is written into install.sh, which expands it
-sed -i 's#^PAIRS=(#PAIRS=(\n  "$ROOT/rules/keel.md|$HOME/.claude/CLAUDE.md"#' "$T/bad/install.sh"
-"$T/bad/install.sh" >/dev/null
-refute "an install that writes a harness path is caught" test "$before" == "$(snapshot_harness)"
-
-section "the switch"
-# A machine still on harness, in a HOME of its own: install.sh --global writes
-# the very paths the isolation check above guards.
-export HOME="$T/switch"
-H="$HOME/harness"
-mkdir -p "$H/bin" "$H/claude" "$H/treehouse" "$HOME/.claude/jobs" "$HOME/.local/bin" \
-  "$HOME/.config/treehouse" "$HOME/.config/treetop"
-for tool in harness agent-fanout handoff devproxy; do
-  printf '#!/bin/sh\necho "%s $# $*"\n' "$tool" >"$H/bin/$tool"
-  chmod +x "$H/bin/$tool"
-  ln -s "$H/bin/$tool" "$HOME/.local/bin/$tool"
-done
-echo "harness rules" >"$H/claude/CLAUDE.md"
-ln -s "$H/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-echo "harness job" >"$HOME/.claude/jobs/one"
-echo '{"who": "harness"}' >"$HOME/.claude.json"
-echo "max_trees = 8" >"$H/treehouse/config.toml"
-ln -s "$H/treehouse/config.toml" "$HOME/.config/treehouse/config.toml"
-printf '%s\n' 'export EDITOR=vi' '[[ -f ~/harness/shell/harness.zsh ]] && source ~/harness/shell/harness.zsh' >"$HOME/.zshrc"
-cat >"$HOME/.config/treetop/config.toml" <<'TOML'
-[repos."~/app"]
-on_catch_up = ["harness", "provision"]
-
-[claude]
-config_dirs = ["~/.keel/claude", "~/.claude"]
-
-[hooks]
-on_return = ["harness", "stack", "down"]
-TOML
-"$ROOT/install.sh" >/dev/null
-echo '{"who": "keel"}' >"$HOME/.keel/claude/.claude.json"
-# An exclusion of your own, which the switch must keep.
-jq '.claudeMdExcludes += ["/srv/other/CLAUDE.md"]' "$HOME/.keel/you/settings.json" >"$T/s" && cat "$T/s" >"$HOME/.keel/you/settings.json"
-G() { "$ROOT/install.sh" --global "$@"; }
-# Each path the switch can touch, with its link target or content hash.
-switch_state() {
-  local p
-  for p in .claude .claude.json .claude-harness .claude-harness.json .local/bin/harness .local/bin/devproxy \
-    .local/bin/agent-fanout .local/bin/handoff .config/treehouse/config.toml .zshrc .config/treetop/config.toml; do
-    if [[ -L "$HOME/$p" ]]; then
-      echo "$p -> $(readlink "$HOME/$p")"
-    elif [[ -f "$HOME/$p" ]]; then
-      echo "$p $(sha256sum <"$HOME/$p" | cut -c1-16)"
-    elif [[ -d "$HOME/$p" ]]; then
-      echo "$p dir $(find "$HOME/$p" | wc -l)"
-    else
-      echo "$p none"
-    fi
-  done
-}
-changed() { diff <(echo "$1") <(echo "$2") | sed -n 's/^> //p' | cut -d' ' -f1 | tr '\n' ' '; }
-excludes_home() { jq -e '.claudeMdExcludes | index("/home/*/.claude/CLAUDE.md")' "$HOME/.keel/claude/settings.json"; }
-steps() { grep '^step [1-4], '; }
-
-s0=$(switch_state)
-out=$(G)
-eq "a bare --global changes nothing" "$s0" "$(switch_state)"
-out=$(G --check)
-refute "--global --check fails before the switch" G --check
-eq "and reports each step" "$(printf 'step %s: not done\n' '1, Claude Code' '2, treehouse' '3, shell' '4, treetop')" "$(steps <<<"$out")"
-
-sleep 300 3<"$HOME/.claude/jobs/one" &
-held=$!
-err=$(G --step 1 2>&1)
-refute "step 1 refuses while a process has a file open under ~/.claude" test $? -eq 0
-check "naming the process" grep -q "^$held sleep 300" <<<"$err"
-eq "and moves nothing" "$s0" "$(switch_state)"
-kill "$held" && wait "$held" 2>/dev/null
-# Claude Code sessions holding no file open: one on ~/.claude, as harness's
-# run, and one on keel's config dir.
-env -u CLAUDE_CONFIG_DIR bash -c 'exec -a claude sleep 300' &
-idle=$!
-CLAUDE_CONFIG_DIR="$HOME/.keel/claude" bash -c 'exec -a claude sleep 300' &
-keel_session=$!
-sleep 0.2
-err=$(G --step 1 2>&1)
-refute "step 1 refuses while an idle claude session runs on ~/.claude" test $? -eq 0
-check "naming it" grep -q "^$idle claude 300" <<<"$err"
-refute "but not a session on keel's config dir" grep -q "^$keel_session " <<<"$err"
-eq "and moves nothing" "$s0" "$(switch_state)"
-kill "$idle" && wait "$idle" 2>/dev/null
-
-out=$(G --step 1)
-eq "step 1 runs once nothing uses ~/.claude, while a keel session runs on" 0 $?
-kill "$keel_session" && wait "$keel_session" 2>/dev/null
-s1=$(switch_state)
-eq "and changes only its own paths" \
-  ".claude .claude.json .claude-harness .claude-harness.json .local/bin/harness .local/bin/devproxy .local/bin/agent-fanout .local/bin/handoff " \
-  "$(changed "$s0" "$s1")"
-eq "~/.claude is a link to keel's config dir" "$HOME/.keel/claude" "$(readlink "$HOME/.claude")"
-eq "harness's is kept as ~/.claude-harness" "harness job" "$(cat "$HOME/.claude-harness/jobs/one")"
-eq "and its .claude.json as ~/.claude-harness.json" '{"who": "harness"}' "$(cat "$HOME/.claude-harness.json")"
-eq "~/.claude.json is a copy of keel's" '{"who": "keel"}' "$(cat "$HOME/.claude.json")"
-check "never a link, which Claude Code's save would replace" test ! -L "$HOME/.claude.json"
-eq "devproxy is keel's" "$HOME/.keel/current/rails/bin/devproxy" "$(readlink "$HOME/.local/bin/devproxy")"
-eq "harness is the shim" "$HOME/.keel/current/rails/bin/harness-shim" "$(readlink "$HOME/.local/bin/harness")"
-refute "agent-fanout and handoff are gone" test -e "$HOME/.local/bin/agent-fanout" -o -L "$HOME/.local/bin/handoff"
-refute "keel's settings no longer exclude ~/.claude/CLAUDE.md, now keel's own rules" excludes_home
-eq "while your own exclusion stays" '["/srv/other/CLAUDE.md"]' "$(jq -c .claudeMdExcludes "$HOME/.keel/claude/settings.json")"
-"$ROOT/install.sh" >/dev/null
-refute "and a re-run of install.sh leaves it out" excludes_home
-check "with --check clean" "$ROOT/install.sh" --check
-eq "keel claude no longer sets a config dir" "config=" "$("$HOME/.local/bin/keel" claude | head -1)"
-eq "and drops one it inherits" "config=" "$(CLAUDE_CONFIG_DIR="$HOME/.keel/claude" "$HOME/.local/bin/keel" claude | head -1)"
-eq "--global --check reports step 1 done and the rest not" \
-  "$(printf 'step %s\n' '1, Claude Code: done' '2, treehouse: not done' '3, shell: not done' '4, treetop: not done')" \
-  "$(G --check | steps)"
-eq "and a bare --global says the same" "$(G --check | steps)" "$(G | steps)"
-
-shim_out=$(cd "$T" && sh -c '"$0" provision "two words"; :' "$HOME/.local/bin/harness")
-eq "the shim runs the real harness with its arguments as they were" "harness 2 provision two words" "$shim_out"
-when="" caller="" dir="" args=""
-IFS=$'\t' read -r when caller dir args <"$HOME/.local/state/keel/harness-calls.log"
-check "and logs the time" grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' <<<"$when"
-check "the caller's pid and command line" grep -qE '^[0-9]+ sh -c ' <<<"$caller"
-eq "the directory it ran in" "$T" "$dir"
-eq "and the arguments" "provision two words" "$args"
-
-undo=$(sed -n '/^To undo step 1/,$s/^  //p' <<<"$out")
-# ~/.claude a real directory again: its rm fails, and a mv after it would put
-# harness's folder inside it.
-rm "$HOME/.claude" && mkdir "$HOME/.claude"
-s_dir=$(switch_state)
-(eval "$undo") >/dev/null 2>&1
-refute "step 1's printed undo fails when ~/.claude is no longer the link" test $? -eq 0
-eq "and moves nothing" "$s_dir" "$(switch_state)"
-check "and --check says ~/.claude is no longer switched" grep -qx "NOT SWITCHED: $HOME/.claude is not a link to $HOME/.keel/claude" <<<"$(G --step 1 --check)"
-rmdir "$HOME/.claude" && ln -s "$HOME/.keel/claude" "$HOME/.claude"
-(eval "$undo") >/dev/null 2>&1
-eq "step 1's printed undo puts every path back" "$s0" "$(switch_state)"
-check "and the exclusion back in keel's settings" excludes_home
-eq "and keel claude on keel's config dir again" "config=$HOME/.keel/claude" "$("$HOME/.local/bin/keel" claude | head -1)"
-G --step 1 >/dev/null
-eq "step 1 runs again after its undo" "$s1" "$(switch_state)"
-# Switched with no .claude.json of keel's: the ~/.claude.json a plain claude
-# makes later must survive the undo rather than be overwritten by harness's.
-(eval "$undo") >/dev/null 2>&1
-mv "$HOME/.keel/claude/.claude.json" "$T/keel.claude.json"
-out=$(G --step 1)
-echo '{"who": "plain claude"}' >"$HOME/.claude.json"
-(eval "$(sed -n '/^To undo step 1/,$s/^  //p' <<<"$out")") >/dev/null 2>&1
-eq "the undo keeps a ~/.claude.json made after the switch, in keel's config dir" '{"who": "plain claude"}' "$(cat "$HOME/.keel/claude/.claude.json")"
-eq "and puts harness's back" '{"who": "harness"}' "$(cat "$HOME/.claude.json")"
-mv "$T/keel.claude.json" "$HOME/.keel/claude/.claude.json"
-G --step 1 >/dev/null
-eq "and step 1 runs again after it" "$s1" "$(switch_state)"
-
-out=$(G --step 2)
-eq "step 2 changes only treehouse's config" ".config/treehouse/config.toml " "$(changed "$s1" "$(switch_state)")"
-eq "linking keel's" "$HOME/.keel/current/rails/treehouse/config.toml" "$(readlink "$HOME/.config/treehouse/config.toml")"
-check "whose post_create runs keel provision" grep -qF "'\"\$HOME/.local/bin/keel\" provision'" "$HOME/.config/treehouse/config.toml"
-check "and prints how to point it back at harness's" grep -qF "  ln -sfn $H/treehouse/config.toml $HOME/.config/treehouse/config.toml" <<<"$out"
-# A keel from before the switch has none of the files its links go through.
-cp -r "$ROOT" "$T/preswitch" && rm -r "$T/preswitch/rails/bin/harness-shim" "$T/preswitch/rails/bin/devproxy" "$T/preswitch/rails/treehouse"
-err=$("$HOME/.local/bin/keel" use "$T/preswitch" 2>&1)
-refute "keel use refuses a copy that would leave the switch's links dangling" test $? -eq 0
-check "naming a link" grep -q "which $HOME/.local/bin/[a-z]* links to through ~/.keel/current" <<<"$err"
-eq "and the copy in use stays" "$ROOT" "$(readlink "$HOME/.keel/current")"
-
-s2=$(switch_state)
-out3=$(G --step 3)
-out4=$(G --step 4)
-eq "steps 3 and 4 edit nothing" "$s2" "$(switch_state)"
-keel_zsh='[[ -f ~/.keel/current/rails/shell/keel.zsh ]] && source ~/.keel/current/rails/shell/keel.zsh'
-eq "step 3 prints ~/.zshrc's harness line and keel's in its place" \
-  "$(printf '%s\n' '  line 2: [[ -f ~/harness/shell/harness.zsh ]] && source ~/harness/shell/harness.zsh' "  to:     $keel_zsh")" \
-  "$(grep -E '^  (line|to)' <<<"$out3")"
-eq "step 4 prints treetop's lines to change: hooks on keel, sessions from ~/.claude alone" \
-  "$(printf '%s\n' '  line 2: on_catch_up = ["harness", "provision"]' '  to:     on_catch_up = ["keel", "provision"]' \
-    '  line 5: config_dirs = ["~/.keel/claude", "~/.claude"]' '  to:     config_dirs = ["~/.claude"]' \
-    '  line 8: on_return = ["harness", "stack", "down"]' '  to:     on_return = ["keel", "stack", "down"]')" \
-  "$(grep -E '^  (line|to)' <<<"$out4")"
-printf '%s\n' 'export EDITOR=vi' "$keel_zsh" >"$HOME/.zshrc"
-sed -i -e 's/"harness"/"keel"/' -e 's/^config_dirs = .*/config_dirs = ["~\/.claude"]/' "$HOME/.config/treetop/config.toml"
-check "--global --check passes once the printed lines are changed" G --check
-
 section "a tree leased again"
 # ANB-155: a tree handed to a new lease holds no run from the last one, even
 # when that lease returned it with its run still going. Driven through real
-# treehouse leases under the treehouse config the switch linked, whose
+# treehouse leases under extras/'s treehouse config, whose
 # post_create runs keel provision, in a repository with a pool of its own so
 # the second lease can only get the same tree.
+mkdir -p "$HOME/.config/treehouse"
+cp "$ROOT/extras/treehouse.toml" "$HOME/.config/treehouse/config.toml"
 make_origin "$T/remotes/lease/app"
 make_clone "$T/remotes/lease/app" "$T/work/lease/app"
 LA="$T/work/lease/app"
@@ -3647,20 +3146,27 @@ eq "the last lease's run is archived as stopped, noted tree leased again" "stopp
 (cd "$L2" && "$KL" run stop stopped >/dev/null)
 
 section "the plugin"
-# plugin/ is what a marketplace installs, so it must match keel's files, and
-# work from Claude Code's cache with nothing of the checkout or ~/.keel/current.
-check "plugin/ is built from keel's files as they are now" python3 -I "$ROOT/rails/lib/build-plugin.py" --check
+# Claude Code installs a copy of the repository into its cache, which must work
+# there with nothing of the checkout.
+SOLD=(skills playbooks agents hooks rules templates)
 P="$T/cache/keel/0123abcd"
 mkdir -p "$(dirname "$P")"
-cp -r "$ROOT/plugin" "$P"
+cp -r "$ROOT" "$P" && rm -rf "$P/.git"
+eq "keel version is the folder Claude Code keeps it in" "0123abcd" "$("$P/bin/keel" version)"
+# A hook left out never fires: each event must reach the keel hook for it.
+eq "each hook event is wired to keel's hook for it" \
+  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse git-guard' 'SessionStart context' 'SessionStart rules' 'Stop stop' 'SubagentStart context' 'SubagentStart rules' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
+  "$(jq -r '.hooks | to_entries[] | .key + " " + (.value[].hooks[].command | ltrimstr("\"${CLAUDE_PLUGIN_ROOT}/bin/keel\" hook "))' "$P/hooks/hooks.json" | sort)"
+eq "git-guard guards Bash and blocks the command when it cannot run" "Bash block" \
+  "$(jq -r '.hooks.PreToolUse[0] | "\(.matcher) \(.hooks[0].onFailure)"' "$P/hooks/hooks.json")"
 PK="$P/bin/keel"
-eq "no file Claude reads names an installed keel's commands, agents or paths" "" \
-  "$(cd "$P" && grep -rnE '~/\.keel/(claude|method|trust|current)|/keel-[a-z]|keel-(agent|verifier)|/keel:(reflect|pickup|merge|route)' --include='*.md' --include='*.json' .)"
+eq "no file Claude reads names the commands, agents or paths keel had before it was a plugin" "" \
+  "$(cd "$P" && grep -rnE '~/\.keel/(claude|method|trust|current)|/keel-[a-z]|keel-(agent|verifier)|/keel:(reflect|pickup|merge|route)' "${SOLD[@]}")"
 eq "every keel file a plugin file points at is there" "" \
-  "$(cd "$P" && grep -rhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' --include='*.md' --include='*.json' . |
+  "$(cd "$P" && grep -rhoE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' "${SOLD[@]}" |
     sed -e 's/^[^}]*}.//' -e 's/\.$//' | sort -u | while read -r f; do [[ -e "$f" ]] || echo "$f"; done)"
 eq "and nothing of its author's own setup" "" \
-  "$(cd "$P" && grep -rniE 'endoox|treetop|co-author|a linear (issue|project)' --include='*.md' .)"
+  "$(cd "$P" && grep -rniE 'endoox|treetop|co-author|a linear (issue|project)' "${SOLD[@]}")"
 make_origin "$T/remotes/plugged/app"
 make_clone "$T/remotes/plugged/app" "$T/work/plugged/app"
 PR="$T/work/plugged/app"
@@ -3690,13 +3196,12 @@ eq "its git-guard refuses a merge on the base" "deny" "$(guard 'git merge featur
 eq "and lets a read through" "" "$(guard 'git log --oneline')"
 phook handback PostToolUse '{"agent_type":"keel:verifier","agent_id":"p1","tool_input":{"message":"VERDICT: pass"}}'
 check "its verifier's verdict is recorded" bash -c "cd '$PR' && '$PK' verdict"
-eq "keel update points at /plugin" "keel: the plugin is updated through /plugin, not keel update" "$("$PK" update 2>&1)"
 # A contract's done check runs from the Stop hook, where only the plugin's own
 # bin/ can supply keel.
-printf 'goal: plugged\ndone: test -f plugged && keel version | grep -q plugin\n' >"$T/plugged.md"
+printf 'goal: plugged\ndone: test -f plugged && keel version | grep -q 0123abcd\n' >"$T/plugged.md"
 (cd "$PR" && "$PK" run start --playbook issue --goal plugged --contract "$T/plugged.md" >/dev/null && touch plugged)
 PATH="${PATH//"$HOME/.local/bin:"/}" phook stop Stop >/dev/null
-eq "a contract's done check finds the plugin's keel, with none installed" "true" \
+eq "a contract's done check finds the plugin's keel, with none on the PATH" "true" \
   "$("$PK" status --json "$PR" | jq '.[0].done_check.passed')"
 (cd "$PR" && rm plugged && "$PK" run stop stopped >/dev/null)
 issues_in() { phook context SessionStart | added | grep -o "issues are [a-zA-Z ]*"; }
@@ -3753,7 +3258,44 @@ LT=$(tree_for feature/pooled)
 eq "with treehouse, a worktree is leased from its pool" "keel:feature/pooled" \
   "$(cd "$PR" && treehouse status --json | jq -r --arg p "$LT" '.[] | select(.path == $p).lease_holder')"
 unset CLAUDE_CONFIG_DIR
-eq "beside an installed keel its hooks do nothing" "" \
+
+section "the switch"
+# A machine on the keel install.sh put in place, as that left it.
+O="$HOME/.keel/versions/v1"
+mkdir -p "$O/skills/keel-ship" "$O/agents" "$O/bin" "$HOME/.claude/skills/mine" "$HOME/.claude/agents" "$HOME/.claude/plugins"
+ln -s "$O" "$HOME/.keel/current"
+ln -s "$HOME/.keel/current/skills/keel-ship" "$HOME/.claude/skills/keel-ship"
+ln -s "$HOME/.keel/current/agents/keel-agent.md" "$HOME/.claude/agents/keel-agent.md"
+ln -s "$HOME/.keel/current/rules/keel.md" "$HOME/.claude/CLAUDE.md"
+for f in keel devproxy; do ln -sfn "$HOME/.keel/current/bin/$f" "$HOME/.local/bin/$f"; done
+ln -sfn "$HOME/.keel/current/treehouse.toml" "$HOME/.config/treehouse/config.toml"
+echo '[[ -f ~/.keel/current/rails/shell/keel.zsh ]] && source ~/.keel/current/rails/shell/keel.zsh' >"$HOME/.zshrc"
+cat >"$YOU/settings.json" <<'JSON'
+{"theme": "light", "permissions": {"deny": ["Bash(git reset:*)"]}, "hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "\"$HOME/.local/bin/keel\" hook stop"}]}],
+  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$HOME/.local/bin/keel\" hook git-guard"}, {"type": "command", "command": "mine"}]}]}}
+JSON
+ln -sfn "$YOU/settings.json" "$HOME/.claude/settings.json"
+state() { (cd "$HOME" && find .claude .local/bin .config .zshrc .keel/you/settings.json -printf '%p %l\n' | sort; cat "$YOU/settings.json"); }
+eq "beside the old keel the plugin's hooks do nothing" "" \
   "$(phook rules SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"
+was=$(state)
+refute "without the plugin installed, switch.sh refuses" "$ROOT/extras/switch.sh" --run
+eq "changing nothing" "$was" "$(state)"
+echo "{\"plugins\": {\"keel@keel\": [{\"installPath\": \"$P\"}]}}" >"$HOME/.claude/plugins/installed_plugins.json"
+was=$(state)
+check "with it, a bare switch.sh says what it would do" grep -q "^take the old keel's hooks out" <<<"$("$ROOT/extras/switch.sh")"
+eq "and changes nothing either" "$was" "$(state)"
+check "--run switches" "$ROOT/extras/switch.sh" --run
+eq "the old hooks go, while your own hook, permissions and settings stay" \
+  '{"hooks":{"PreToolUse":[{"hooks":[{"command":"mine","type":"command"}],"matcher":"Bash"}]},"permissions":{"deny":["Bash(git reset:*)"]},"theme":"light"}' \
+  "$(jq -cS . "$YOU/settings.json")"
+check "in the file settings.json links to" test -L "$HOME/.claude/settings.json"
+eq "the old skills and agents go, and yours stay" "mine|" "$(ls "$HOME/.claude/skills")|$(ls "$HOME/.claude/agents")"
+eq "your own rules are what every session loads" "$YOU/CLAUDE.md" "$(readlink "$HOME/.claude/CLAUDE.md")"
+eq "nothing left links into the old keel" "" "$(find "$HOME/.claude" "$HOME/.local/bin" "$HOME/.config" -lname '*/.keel/current/*')"
+eq "keel in your shell is the plugin's" "0123abcd" "$("$HOME/.local/bin/keel" version)"
+check "and the plugin's hooks act" test "$(guard 'git merge feature/x' | jq -r .hookSpecificOutput.permissionDecision)" = deny
+check "th's file is in place for the line you change" zsh -n "$HOME/.keel/keel.zsh"
 
 summary

@@ -25,7 +25,7 @@ for r in anthonyb8/keel endoox/app; do
   git init -q "$T/$r"
   git -C "$T/$r" remote add origin "git@github.com:$r.git"
 done
-K="$ROOT/rails/bin/keel"
+K="$ROOT/bin/keel"
 in_repo() { (cd "$T/$1" && shift && "$K" linear "$@" 2>&1 | tee -a "$T/out"); }
 
 section "personal workspace"

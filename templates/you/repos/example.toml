@@ -81,7 +81,7 @@ push = "gh pr comment {pr} --body '@coderabbitai review'"
 pr = "gh pr comment {pr} --body '@coderabbitai review'"
 
 [review]
-# The review bot's login, whose threads and reviews /keel-babysit answers; the
+# The review bot's login, whose threads and reviews /keel:babysit answers; the
 # review itself is asked for by the after-commands above.
 bot = "coderabbitai"
 # Asks the review bot for its rate limit.

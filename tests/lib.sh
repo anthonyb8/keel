@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034,SC2016 # the fixture sets globals for run.sh; quoted $ and backticks are literal
-# Shared by the test scripts: assertions, and a snapshot of every harness path
-# keel must never write. Expects $T to be a fresh temporary directory.
+# Shared by the test scripts: assertions and the fixture. Expects $T to be a
+# fresh temporary directory.
 
 PASS=0
 FAIL=0
@@ -35,51 +35,6 @@ summary() {
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-
-# The paths a harness install owns under $HOME. keel may read some of them but
-# must never write any.
-HARNESS_PATHS=(.claude .config/harness .config/treehouse .local/bin/harness)
-
-# A fake harness install: real files and links in every harness path, so a
-# keel write anywhere in them changes the snapshot.
-seed_harness() {
-  local src="$T/harness-src"
-  mkdir -p "$src/skills/pickup" "$HOME/.claude/skills" "$HOME/.config/harness/packs" \
-    "$HOME/.config/treehouse" "$HOME/.local/bin"
-  echo "harness rules" >"$src/CLAUDE.md"
-  echo '{"permissions":{}}' >"$src/settings.json"
-  echo "skill" >"$src/skills/pickup/SKILL.md"
-  printf '#!/bin/sh\necho harness\n' >"$src/harness"
-  chmod +x "$src/harness"
-  ln -s "$src/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-  ln -s "$src/settings.json" "$HOME/.claude/settings.json"
-  ln -s "$src/skills/pickup" "$HOME/.claude/skills/pickup"
-  echo '{"oauthAccount":{}}' >"$HOME/.claude/.credentials.json"
-  echo "holder = 'harness'" >"$HOME/.config/treehouse/config.toml"
-  # Harness packs claiming ACME, which a repo config matches, and OTHER, which
-  # none does, each with a base, protected list and rules keel's own config
-  # does not give, so a keel that read a pack, even only as a fallback, shows.
-  local p
-  for p in acme:main other:develop; do
-    mkdir -p "$HOME/.config/harness/packs/${p%:*}"
-    echo "*/remotes/${p%:*}/*" >"$HOME/.config/harness/packs/${p%:*}/match"
-    echo "${p#*:}" >"$HOME/.config/harness/packs/${p%:*}/base"
-    echo feature/g >"$HOME/.config/harness/packs/${p%:*}/protected"
-    echo 'HARNESS PACK RULE' >"$HOME/.config/harness/packs/${p%:*}/rules.md"
-  done
-  ln -s "$src/harness" "$HOME/.local/bin/harness"
-}
-
-# Every harness path with its type, link target, mode and content hash, sorted,
-# so two snapshots are equal only when nothing under them changed.
-snapshot_harness() {
-  local p
-  for p in "${HARNESS_PATHS[@]}"; do
-    [[ -e "$HOME/$p" || -L "$HOME/$p" ]] || continue
-    find "$HOME/$p" -printf '%y %m %P -> %l\n' | sed "s|^|$p: |"
-    find "$HOME/$p" -type f -exec sha256sum {} + | sed "s|$HOME/||"
-  done | sort
-}
 
 # An origin whose default branch is main, with a separate develop branch, so a
 # tree cut from the config's base is distinguishable from one cut from the default.
