@@ -209,7 +209,7 @@ check "and keel stats shows it" test -n "$(cd "$V" && keel stats --json |
 echo '[verify]
 model = "opus"' >"$MODELS"
 # One verifier can record its verdict twice, at its handback and its stop.
-rounds() { cat "$HOME/.local/state/keel/verdicts.jsonl" 2>/dev/null | jq -r '"\(.agent_id) \(.verdict)"' | sort -u | cut -d' ' -f2 | paste -sd' '; }
+rounds() { jq -r '"\(.agent_id) \(.verdict)"' "$HOME/.local/state/keel/verdicts.jsonl" 2>/dev/null | sort -u | cut -d' ' -f2 | paste -sd' '; }
 rm -f "$HOME/.local/state/keel/verdicts.jsonl"
 SID=$(uuidgen)
 reply=$(ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-none ask "$V" "$VERIFY" --session-id "$SID" --allowedTools "Agent,Skill,Read,Bash")
