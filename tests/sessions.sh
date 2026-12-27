@@ -122,6 +122,7 @@ for case in \
   "issue|pick up ANB-31" \
   "bug-fix|the acme app crashes with a TypeError when the cart is empty; fix it" \
   "investigation|how does this repository decide which branch a new tree is cut from?" \
+  "refactoring|split lib/cart.sh into two files without changing what it does" \
   "babysit-pr|get PR #12 green" \
   "review-pr|review #12" \
   "pause|pause here: I have to stop for today with the work in this tree half done, and another session will pick it up tomorrow" \
