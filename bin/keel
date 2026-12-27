@@ -45,7 +45,8 @@
 #   keel run decide "<decision>" --why <text> --evidence <ref> [--result <text>] [--attention]
 #                             log a decision to the run's decisions.tsv
 #   keel run issue add <ID>   list an issue the run works on, once; a run also lists its branch's
-#                             issue and the issue a `keel ship` commit headline starts with
+#                             issue, the one `keel issue begin` says go or ask to, and the
+#                             issue a `keel ship` commit headline starts with
 #   keel run stop done|stopped|failed [--note <text>] [--tree <path>]
 #                             end the run and archive it
 #   keel status --json [path] every run not yet archived, or the one for path; docs/status.md
@@ -68,7 +69,8 @@
 #                             check's and the repo config's checks.fast and checks.select results,
 #                             cached by the code they ran on, and checks.gate named
 #   keel issue begin [ID]     issue steps 1 and 2: the ID, else the branch's, its state and open
-#                             blockers, and go (exit 0), or stop or ask (exit 2) with why
+#                             blockers, and go (exit 0), or stop or ask (exit 2) with why;
+#                             go moves it to In Progress, assigned to the API key's owner
 #   keel ship commit --files <path>... --message <file>
 #   keel ship push|pr [--files <path>... --message <file>] [--skip-verify <reason>] [--title <text> --body <file>]
 #                             /keel:ship's fixed steps: commit the named files, then the verdict gate,
@@ -892,11 +894,15 @@ need_file() {
 
 # keel issue begin settles issue steps 1 and 2: which issue, and whether its
 # state and blockers let the build go on, stop, or need the user. It exits 0 on
-# go and 2 on stop or ask, with the facts, as keel merge does.
+# go and 2 on stop or ask, with the facts, as keel merge does. Go and ask list
+# the issue on the tree's run, since a project build's branch does not name it.
 ISSUE_FACTS='{}'
 
 issue_result() { # issue_result <go|stop|ask> <reason>
+  local id
   [[ "$1" == go ]] || EVENT_REASON="$2"
+  id=$(jq -r '.id // ""' <<<"$ISSUE_FACTS")
+  [[ "$1" == stop || -z "$id" ]] || run_join_issue "$(tree_of "$PWD")" "$id"
   jq -n --arg r "$1" --arg why "$2" --argjson f "$ISSUE_FACTS" '{result: $r, reason: $why} + $f'
   [[ "$1" == go ]] || exit 2
 }
@@ -943,7 +949,10 @@ issue_cmd() { # issue begin [ID]
   local open
   open=$(jq -r '[.blockers[] | select(.cleared | not) | .id] | join(", ")' <<<"$ISSUE_FACTS")
   [[ -z "$open" ]] || issue_result ask "$id is blocked by $open, still open"
-  issue_result go "$id is $state, with nothing open blocking it"
+  # Started means claimed: whoever's API key this is gets the issue, before any work on it.
+  linear_update "$id" --state "In Progress" --assignee me >/dev/null || exit 1
+  ISSUE_FACTS=$(jq -c '.state = "In Progress"' <<<"$ISSUE_FACTS")
+  issue_result go "$id is In Progress and assigned to you, with nothing open blocking it"
 }
 
 linear() {
@@ -1446,6 +1455,15 @@ held_run_dir() { # held_run_dir <tree or ""> [any]: "any" also takes a run that 
 run_add_issue() { # run_add_issue <run dir> <ID>
   jq -e --arg id "$2" '(.issues // []) | index([$id]) != null' "$1/status.json" >/dev/null && return 0
   run_update "$1" '.issues = (.issues // []) + [$id]' --arg id "$2"
+}
+
+# Best effort, in a subshell so even die stays inside it: nothing here may
+# change what the caller prints or how it exits.
+run_join_issue() { # run_join_issue <tree> <ID>
+  (
+    run_holding "$1" >/dev/null || exit 0
+    run_add_issue "$(run_dir "$1")" "$2"
+  ) >/dev/null 2>&1 || true
 }
 
 run_issue() {
@@ -2229,8 +2247,7 @@ ship_join_issue() { # ship_join_issue <tree>
     team=$(config_get linear.team "$1")
     [[ "$team" =~ ^[A-Za-z0-9]+$ ]] || exit 0
     id=$(git -C "$1" log -1 --format=%s | grep -E "^${team^^}-[0-9]+([^[:alnum:]_]|$)" | grep -oE "^${team^^}-[0-9]+") || exit 0
-    run_holding "$1" >/dev/null || exit 0
-    run_add_issue "$(run_dir "$1")" "$id"
+    run_join_issue "$1" "$id"
   ) >/dev/null 2>&1 || true
 }
 

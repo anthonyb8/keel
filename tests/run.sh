@@ -779,16 +779,21 @@ git -C "$IB" commit -q --allow-empty -m "ANB-62 Build the blocker"
 begin() { (cd "$IB" && "$K" issue begin "$@"; echo "exit $?"); }
 said() { sed '$d' <<<"$1" | jq -r "$2"; }
 res=$(begin)
+eq "a go moves the issue to In Progress and assigns it to the key's owner" 'ANB-12|{"assigneeId":"user-me","stateId":"state-in-progress"}' \
+  "$(last | jq -r .variables.id)|$(set_fields)"
 eq "with no ID it takes the branch name's, and goes on from Backlog past a blocker that is done" \
-  "exit 0|go|ANB-12|x/anb-12-foo|Backlog" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .id, .branchName, .state] | join("|")')"
+  "exit 0|go|ANB-12|x/anb-12-foo|In Progress" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .id, .branchName, .state] | join("|")')"
 eq "it names a feature's branch feature/ and Linear's branch name without its user prefix, though the description mentions the bug template's heading" \
   "feature/anb-12-foo" "$(said "$res" .branch)"
+claimed=$(sent issueUpdate)
 res=$(begin ANB-60)
 eq "an issue In Review exits 2 with stop" "exit 2|stop|ANB-60 is In Review" "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
 res=$(begin ANB-61)
 eq "an open blocker from another project exits 2 with ask, naming it" "exit 2|ask|ANB-61 is blocked by ANB-62, still open" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .reason] | join("|")')"
+eq "neither a stop nor an ask changes the issue" "$claimed" "$(sent issueUpdate)"
 res=$(begin ANB-63)
+eq "one already In Progress is assigned too" '{"assigneeId":"user-me","stateId":"state-in-progress"}' "$(set_fields)"
 eq "from In Progress, one from the same project with a commit on this branch counts as cleared" "exit 0|go|In Progress|true" \
   "$(tail -1 <<<"$res")|$(said "$res" '[.result, .state, (.blockers[0].cleared | tostring)] | join("|")')"
 eq "an issue filed from the bug template, with a Symptom heading, is built on fix/" "fix/anb-63-foo" "$(said "$res" .branch)"
@@ -805,6 +810,18 @@ res=$(begin)
 eq "with neither an ID nor one in the branch name it exits 2 asking for the ID" "exit 2|ask" "$(tail -1 <<<"$res")|$(said "$res" .result)"
 eq "and sends nothing to Linear" "$asked" "$(sent IssueBegin)"
 eq "Linear without the issue exits 1" "exit 1" "$(begin ANB-404 2>/dev/null | tail -1)"
+# ANB-178, the journey, on a branch with no ID, as in a project build.
+(cd "$IB" && "$K" run start --playbook issue --goal g >/dev/null)
+begun() { "$K" status --json "$IB" | jq -c '.[0].issues'; }
+eq "a run on a branch with no ID lists the issue begin goes on with" 'exit 0|["ANB-12"]' "$(begin ANB-12 | tail -1)|$(begun)"
+eq "and one it asks about" 'exit 2|["ANB-12","ANB-61"]' "$(begin ANB-61 | tail -1)|$(begun)"
+eq "but not one it stops at" 'exit 2|["ANB-12","ANB-61"]' "$(begin ANB-60 | tail -1)|$(begun)"
+chmod a-w "$(cd "$IB" && "$K" run dir)"
+res=$(begin ANB-63 2>&1)
+chmod u+w "$(cd "$IB" && "$K" run dir)"
+eq "an issue that cannot be recorded still gets its go, and nothing else printed" 'exit 0|go|["ANB-12","ANB-61"]' \
+  "$(tail -1 <<<"$res")|$(said "$res" .result)|$(begun)"
+(cd "$IB" && "$K" run stop "done" >/dev/null)
 updates=$(sent issueUpdate)
 eq "update --only-from on an issue in another state changes nothing and says so" \
   "ANB-70 In Progress (unchanged: only from Backlog, Todo)|$updates" \

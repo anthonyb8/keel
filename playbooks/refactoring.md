@@ -29,8 +29,8 @@ A change that alters what a user or caller sees is a feature: name it and re-rou
 Step 2 stops only for an interface used outside the code being moved, such as a public API, a command or a stored format; otherwise say the shape and go on.
 When the pin has to change for a step to pass, that step changed behaviour: undo it.
 
-With an issue ID, run the issue playbook's steps 1 to 3 first, to check its state and open its tree, and its step 8 after the first real run.
-Inside a project build, run by the `project` playbook, step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 9.
+With an issue ID, run the issue playbook's steps 1 to 3 first, to check its state, claim it and open its tree.
+Inside a project build, run by the `project` playbook, step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 8.
 
 Under a contract that grants them, go on instead of stopping before `/keel:ship`: `/keel:verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel:verify` says.
 
