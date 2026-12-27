@@ -53,6 +53,13 @@
 #                             which skills run most, take longest and get rerun, and on which model; docs/stats.md
 #   keel dash [--since YYYY-MM-DD] [--repo name]
 #                             write keel stats as one page under ~/.local/state/keel and open it
+#   keel auto on|off <name>   turn an automation, such as bosun, on or off; on adds a watch for the
+#                             repository you are in to ~/.keel/you/auto.toml; docs/auto.md
+#   keel auto list            what is watched, and the last issues handled
+#   keel auto run <name> <ID> triage one issue now
+#   keel auto logs [ID]       the last events, or one issue's report
+#   keel auto watch           check every minute in this terminal, where there is no systemd
+#   keel auto tick            check once, as the timer does
 #   keel verdict [--json]     the last keel:verifier's verdict for this tree; passes only on a pass at HEAD
 #   keel verify-brief         what a verifier starts from: base, commits, diff stat, and the done
 #                             check's and the repo config's checks.fast and checks.select results,
@@ -3019,6 +3026,7 @@ run) event_start "run${1:+ $1}" "$@"; run "$@" ;;
 status) status "$@" ;;
 stats) exec python3 -I "$LIB_DIR/stats.py" "$STATE_DIR" "$CLAUDE_DIR" "$KEEL_ROOT" "$@" ;;
 dash) dash "$@" ;;
+auto) exec python3 -I "$LIB_DIR/auto.py" "$SELF" "$STATE_DIR" "$HOME/.keel/you" "$@" ;;
 verdict) event_start verdict "$@"; verdict "$@" ;;
 verify-brief)
   event_start verify-brief "$@"

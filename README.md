@@ -33,12 +33,19 @@ Issues come from Linear when a repo config names a team, else from GitHub or you
 Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool when it is installed, else from plain `git worktree`.
 `~/.keel/you`, which `/keel:setup` makes, holds your own rules, voice, opinions and [repo configs](docs/config.md).
 
+## Bosun
+
+`keel auto on bosun`, run in a repository, watches its Linear team or GitHub issues from a machine that stays on.
+Each new issue gets a read-only look from Claude, and you get the verdict: what it is, the likely cause, duplicates and what to do next.
+[docs/auto.md](docs/auto.md) has its settings and limits.
+
 ## Layout
 
 ```
 skills/      /keel:mode, and the skills its playbooks use
 playbooks/   the steps for each kind of task
 agents/      keel:agent, which carries out a step, keel:verifier, which runs the change, and keel:comments, which judges its comments
+automations/ what keel auto runs on new issues: Bosun
 hooks/       what holds a session to them, run by the keel command
 bin/ lib/    the keel command and its scripts
 rules/       what every session is told, and the principles its code is held to
@@ -51,7 +58,7 @@ upstream/    pstack's files keel borrows from, untouched
 
 ## From pstack
 
-keel's bug-fix, refactoring and performance playbooks, its principles and its comments agent are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
+keel's bug-fix, refactoring and performance playbooks, its principles, its comments agent and Bosun are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
 The originals are in `upstream/pstack/`, untouched, and `dev/pstack.sh` shows what has changed there since.
 
 ## Tests
