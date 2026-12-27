@@ -33,6 +33,13 @@
    "attempts": []
   },
   {
+   "title": "Write the regression test.",
+   "state": "done",
+   "reason": null,
+   "skip_code": null,
+   "attempts": []
+  },
+  {
    "title": "Fix it at the root.",
    "state": "done",
    "reason": null,
@@ -58,13 +65,6 @@
      "state": "left"
     }
    ]
-  },
-  {
-   "title": "Make the repro the regression test.",
-   "state": "done",
-   "reason": null,
-   "skip_code": null,
-   "attempts": []
   },
   {
    "title": "Stop ready for `/keel-ship`.",

@@ -1011,7 +1011,7 @@ in_rn run stop stopped >/dev/null
 # that step in the playbook, so a person reads where a run is at a glance.
 in_rn run start --playbook bug-fix --goal g >/dev/null
 eq "a bug-fix run on its reproduce step is understanding" "understanding" "$(stn '.[0].stage')"
-for n in 1 2 3; do in_rn run step "$n" "done" --next >/dev/null; done
+for n in 1 2 3 4; do in_rn run step "$n" "done" --next >/dev/null; done
 eq "and on its step that runs the repro again, checking" "checking" "$(stn '.[0].stage')"
 in_rn run start --playbook bug-fix --goal g --steps "$T/steps.md" --replace >/dev/null
 eq "a run from a steps file has a null stage, on the run and every step, though its playbook has them" '[null,[[true,null]]]' \
@@ -2583,7 +2583,7 @@ eq "a step naming no skill counts as the playbook's step, with going back to it 
 eq "a message split over two lines counts its tokens once" "550" "$(skill "bug-fix step 1" '.tokens.session')"
 eq "a run's step carries its own tokens and turns, its subagents' included" \
   '[{"session":440,"subagents":1000},{"cache_read":660,"cache_write":228,"input":112,"output":440},{"session":4,"subagents":1}]' \
-  "$(jq -cS '.playbooks[0].steps[4] | [.tokens, .tokens_by_kind, .turns]' <<<"$out")"
+  "$(jq -cS '.playbooks[0].steps[5] | [.tokens, .tokens_by_kind, .turns]' <<<"$out")"
 eq "a run's steps carry their attempts, attempt time and skip codes" '[2,145,1,{"already-done":1}]' \
   "$(jq -c '.playbooks[0].steps | [.[0].attempts, .[0].attempt_s, .[0].rerun_runs, .[1].skip_codes]' <<<"$out")"
 eq "scripts are counted from events.jsonl, with what they handed back" '[2,{"0":1,"2":1},[["a check is still pending",1]]]' \
@@ -2783,7 +2783,7 @@ check "with the icon drawn inline" grep -q '<link rel="icon" href="data:image/sv
 eq "each playbook carries its purpose, the first line under its title" "$(sed -n 3p "$ROOT/playbooks/bug-fix.md")" \
   "$(embedded texts | jq -r '."playbook bug-fix".lead')"
 eq "and each of its steps the skill it runs, or none" '["keel:audit-code",""]' \
-  "$(embedded texts | jq -c '[."bug-fix step 5".skill, ."bug-fix step 1".skill]')"
+  "$(embedded texts | jq -c '[."bug-fix step 6".skill, ."bug-fix step 1".skill]')"
 XDG_STATE_HOME="$SD" "$K" dash --repo late >/dev/null
 eq "it passes --since and --repo on to keel stats" "$(ks --json --repo late | jq -cS '.skills | map(.name)')" \
   "$(sed -n '/<script id="stats"/,/<\/script>/p' "$page" | sed '1d;$d' | jq -cS '.skills | map(.name)')"
@@ -3273,6 +3273,30 @@ LT=$(tree_for feature/pooled)
 eq "with treehouse, a worktree is leased from its pool" "keel:feature/pooled" \
   "$(cd "$PR" && treehouse status --json | jq -r --arg p "$LT" '.[] | select(.path == $p).lease_holder')"
 unset CLAUDE_CONFIG_DIR
+
+section "pstack"
+# A stand-in for pstack's repository, and a copy of keel that borrowed from it.
+export PSTACK_REPO="$T/plugins"
+git init -q -b main "$PSTACK_REPO"
+mkdir -p "$PSTACK_REPO/pstack/skills/a" "$T/borrower/dev" "$T/borrower/upstream/pstack"
+cp "$ROOT/dev/pstack.sh" "$T/borrower/dev/"
+COMPARE="$T/borrower/dev/pstack.sh"
+commit_pstack() { git -C "$PSTACK_REPO" add pstack && git -C "$PSTACK_REPO" commit -qm "$1"; }
+echo "one" >"$PSTACK_REPO/pstack/skills/a/SKILL.md" && commit_pstack first
+"$COMPARE" add skills/a/SKILL.md
+eq "borrowing a file keeps pstack's copy and the commit it came from" "one $(git -C "$PSTACK_REPO" rev-parse HEAD)" \
+  "$(cat "$T/borrower/upstream/pstack/skills/a/SKILL.md") $(cat "$T/borrower/upstream/pstack/COMMIT")"
+check "with nothing changed there, the compare says so" grep -q "^0 borrowed file(s) changed" <<<"$("$COMPARE")"
+echo "two" >"$PSTACK_REPO/pstack/skills/a/SKILL.md"
+mkdir "$PSTACK_REPO/pstack/skills/b" && echo "b" >"$PSTACK_REPO/pstack/skills/b/SKILL.md" && commit_pstack second
+seen=$("$COMPARE")
+eq "a changed file shows what changed, and a new one is named" "-one +two new in pstack: skills/b/SKILL.md" \
+  "$(grep -xE '[-+](one|two)|new in.*' <<<"$seen" | paste -sd' ')"
+eq "looking changes nothing" "one" "$(cat "$T/borrower/upstream/pstack/skills/a/SKILL.md")"
+refute "another file is not borrowed from a later commit than the rest" "$COMPARE" add skills/b/SKILL.md
+"$COMPARE" take >/dev/null
+check "take brings the copies up to date" grep -q "^0 borrowed file(s) changed" <<<"$("$COMPARE")"
+unset PSTACK_REPO
 
 section "the switch"
 # A machine on the keel install.sh put in place, as that left it.

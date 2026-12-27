@@ -25,6 +25,8 @@ For that task, and each new one the user gives you after it:
 Skip routing only for a one-line edit the user has fully specified, such as "rename x to y in foo.ts": just do it.
 A question about this conversation, or a follow-up inside a task already routed, is not a new task.
 
+Before writing or judging code, read `${CLAUDE_PLUGIN_ROOT}/rules/principles.md` once and hold to it, under the repository's own rules.
+
 Reading, searching and answering questions run in place.
 Before changing files, take a worktree with `EnterWorktree`, unless the user wants the work done where they are.
 
