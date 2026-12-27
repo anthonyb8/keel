@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # keel: the front door to sessions that run on keel's rules and rails.
 #
-#   keel init                 make ~/.keel/you, the user's own rules, voice, opinions and
-#                             settings, from templates/you; a file already there is kept
+#   keel init                 make ~/.keel/you, the user's own rules, voice and opinions, from
+#                             templates/you; a file already there is kept
+#   keel doctor [dir]         check that this machine, and the repository at dir, are set up for keel:
+#                             one line each, ok, optional or missing; fails when anything is missing
 #   keel version              print the plugin's version, or the path of the checkout it runs from
 #   keel base [dir]           print the base branch of the repository at dir (default: the current
 #                             one): its repo config's branches.base, else the default branch
@@ -51,6 +53,16 @@
 #                             which skills run most, take longest and get rerun, and on which model; docs/stats.md
 #   keel dash [--since YYYY-MM-DD] [--repo name]
 #                             write keel stats as one page under ~/.local/state/keel and open it
+#   keel auto on <name> [--fix]
+#                             turn an automation, such as bosun, on, adding a watch for the repository
+#                             you are in to ~/.keel/you/auto.toml; --fix also opens draft PRs; docs/auto.md
+#   keel auto off <name>      turn it off
+#   keel auto list            what is watched, and the last issues handled
+#   keel auto run <name> <ID> [--fix]
+#                             triage one issue now, and fix it
+#   keel auto logs [ID]       the last events, or one issue's report
+#   keel auto watch           check every minute in this terminal, where there is no systemd
+#   keel auto tick            check once, as the timer does
 #   keel verdict [--json]     the last keel:verifier's verdict for this tree; passes only on a pass at HEAD
 #   keel verify-brief         what a verifier starts from: base, commits, diff stat, and the done
 #                             check's and the repo config's checks.fast and checks.select results,
@@ -1167,6 +1179,64 @@ init() {
     git init -q "$you"
     echo "git init $you"
   fi
+}
+
+# Whether this machine and repository are set up for keel, one line each:
+# "ok", "optional" for a part keel works without, or "missing", which fails.
+doctor() {
+  local dir="${1:-$PWD}" missing=0 tool team env
+  say() { printf '%-9s %s\n' "$1" "$2"; }
+  need() { say missing "$1" && missing=1; }
+  for tool in git jq; do
+    if command -v "$tool" >/dev/null; then say ok "$tool"; else need "$tool: install it"; fi
+  done
+  if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    say ok "Python 3.11 or newer"
+  else
+    need "Python 3.11 or newer: install it"
+  fi
+  if ! command -v gh >/dev/null; then
+    need "gh: install it from https://cli.github.com"
+  elif gh auth status >/dev/null 2>&1; then
+    say ok "gh, signed in"
+  else
+    need "gh is not signed in: run gh auth login"
+  fi
+  if command -v treehouse >/dev/null; then
+    say ok "treehouse, for a pool of ready worktrees"
+  else
+    say optional "treehouse is not installed, so worktrees are plain git ones"
+  fi
+  if installed_keel; then
+    need "an older keel's hooks are in $CLAUDE_DIR/settings.json, so the plugin's do nothing: take them out"
+  fi
+  if [[ ! -f "$HOME/.keel/you/CLAUDE.md" ]]; then
+    need "$HOME/.keel/you, your rules and voice: run keel init"
+  elif cmp -s "$HOME/.keel/you/VOICE.md" "$TEMPLATES_DIR/you/VOICE.md"; then
+    say optional "$HOME/.keel/you/VOICE.md is still the starter: say how you write"
+  else
+    say ok "$HOME/.keel/you"
+  fi
+  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || {
+    say optional "$dir is not a git repository, so there is nothing more to check"
+    return "$missing"
+  }
+  if ! team=$(config_get linear.team "$dir" 2>&1); then
+    need "the repo config cannot be read: ${team//keel: /}"
+  elif [[ -z "$team" ]]; then
+    say ok "issues from GitHub, since no repo config names a Linear team"
+  else
+    env=$(config_get linear.key "$dir")
+    if [[ -z "$env" || -z "${!env:-}" ]]; then
+      need "\$${env:-the variable linear.key names}, the API key for Linear team $team, is not set"
+    elif (LINEAR_ENV=$env && gql 'query($team: String!) { teams(filter: {key: {eq: $team}}) { nodes { id } } }' --arg team "$team" |
+      jq -e '.teams.nodes | length > 0') >/dev/null 2>&1; then
+      say ok "issues from Linear team $team"
+    else
+      need "Linear does not show team $team with the key in \$$env"
+    fi
+  fi
+  return "$missing"
 }
 
 # The plugin's version is the folder Claude Code keeps it in, named for its commit.
@@ -2945,6 +3015,7 @@ fi
 
 case "$cmd" in
 init) init ;;
+doctor) doctor "${1:-$PWD}" ;;
 version) version ;;
 base) config_get branches.base "${1:-$PWD}" ;;
 protected) config_get branches.protected "${1:-$PWD}" ;;
@@ -2958,6 +3029,7 @@ run) event_start "run${1:+ $1}" "$@"; run "$@" ;;
 status) status "$@" ;;
 stats) exec python3 -I "$LIB_DIR/stats.py" "$STATE_DIR" "$CLAUDE_DIR" "$KEEL_ROOT" "$@" ;;
 dash) dash "$@" ;;
+auto) exec python3 -I "$LIB_DIR/auto.py" "$SELF" "$STATE_DIR" "$HOME/.keel/you" "$@" ;;
 verdict) event_start verdict "$@"; verdict "$@" ;;
 verify-brief)
   event_start verify-brief "$@"

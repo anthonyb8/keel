@@ -35,7 +35,7 @@ Check each against the junk patterns in `${CLAUDE_PLUGIN_ROOT}/skills/audit-test
 
 ## 4. Prove each one fails
 
-- A regression test must fail on the pre-fix code, for the intended reason: revert or stash the fix, run it, watch the expected assertion fail, restore the fix.
+- A regression test is written before the fix and fails on the code as it is, for the intended reason. When the fix is already there, take it out, run the test, watch the expected assertion fail, and put the fix back.
 - A new behaviour's test must fail when the behaviour is broken: break it on purpose once, see it fail, put it back.
 
 A test that has never failed proves the mock, not the code.

@@ -8,6 +8,7 @@ A Claude Code plugin that picks a playbook for the task, and makes the agent pro
 ```
 
 It needs `git`, `gh`, `jq` and Python 3.11 or newer.
+Then `/keel:setup` checks for them and writes your rules, voice and repo config with you.
 
 ## Use it
 
@@ -30,28 +31,36 @@ What holds the agent to it:
 
 Issues come from Linear when a repo config names a team, else from GitHub or your own description.
 Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool when it is installed, else from plain `git worktree`.
-`keel init`, which Claude can run for you, makes `~/.keel/you`, which holds your own rules, voice, opinions and [repo configs](docs/config.md).
+`~/.keel/you`, which `/keel:setup` makes, holds your own rules, voice, opinions and [repo configs](docs/config.md).
+
+## Bosun
+
+`keel auto on bosun`, run in a repository, watches its Linear team or GitHub issues from a machine that stays on.
+Each new issue gets a read-only look from Claude, and you get the verdict: what it is, the likely cause, duplicates and what to do next.
+With `--fix`, a bug it is sure of also gets a draft PR, with a test that failed before the fix.
+[docs/auto.md](docs/auto.md) has its settings and limits.
 
 ## Layout
 
 ```
 skills/      /keel:mode, and the skills its playbooks use
 playbooks/   the steps for each kind of task
-agents/      keel:agent, which carries out a step, and keel:verifier, which runs the change
+agents/      keel:agent, which carries out a step, keel:verifier, which runs the change, and keel:comments, which judges its comments
+automations/ what keel auto runs on new issues: Bosun
 hooks/       what holds a session to them, run by the keel command
 bin/ lib/    the keel command and its scripts
-rules/       what every session is told
+rules/       what every session is told, and the principles its code is held to
 templates/   issues, contracts and the starter ~/.keel/you
 extras/      optional: keel and th for your shell, treehouse's config, a permission list
 docs/        how each part works, starting with how-it-works.md
-dev/ tests/  evals of the playbooks, and the test suite
+dev/ tests/  evals of the playbooks, a compare with pstack, and the test suite
+upstream/    pstack's files keel borrows from, untouched
 ```
 
-## Coming from install.sh
+## From pstack
 
-keel was once installed by `install.sh`, with commands named `/keel-ship`.
-While that install's hooks are in your settings, the plugin's do nothing.
-Install the plugin, then run `extras/switch.sh` from a checkout of this repository: it says what it would change, `--run` changes it, and it prints how to go back.
+keel's bug-fix, refactoring and performance playbooks, its principles, its comments agent and Bosun are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
+The originals are in `upstream/pstack/`, untouched, and `dev/pstack.sh` shows what has changed there since.
 
 ## Tests
 
