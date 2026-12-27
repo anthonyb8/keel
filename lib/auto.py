@@ -45,7 +45,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -553,13 +553,26 @@ def ask_claude(prompt: str, cwd: Path, tools: list[str], schema: Json, minutes: 
 
 
 def plain(text: str) -> str:
-    """Claude's words as text that cannot link, embed, mention or hide anything where it is posted.
+    """Claude's words on one line, with no control characters, and nothing a site would link or mention by itself.
 
-    Each mark that would start one is split, never removed: taking text out can
-    join what is left into a new one. U+2060 is a joiner that does not show."""
-    text = " ".join(text.replace("<", "‹").replace(">", "›").split())
-    text = re.sub(r"\](?=[(\[])", "] ", text)
-    return re.sub(r"@|:(?=//)|&(?=#|\w+;)|(?<=www)(?=\.)|\.(?=[A-Za-z]{2,}[/?#])", "\\g<0>\u2060", text, flags=re.I)
+    U+2060, a joiner that does not show, splits each address, @name and #number.
+    It is added, never swapped for text taken out, which could join the rest into a new one."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return re.sub(r"@|:(?=//)|(?<=www)(?=\.)|\.(?=[A-Za-z]{2,}[/?#])|#(?=\d)", "\\g<0>\u2060", text, flags=re.I)
+
+
+def inert(text: str) -> str:
+    """Plain text as Markdown that shows as itself: every mark is escaped, but for `code` with no backtick in it.
+
+    Linear links a bare name such as evil.com, so its dots are split too, and an address
+    even when a joiner splits it, so its @ becomes the wide one."""
+    def shown(part: str) -> str:
+        part = re.sub(r"\.(?=\w)", ".\u2060", part.replace("@\u2060", "\uff20"))
+        return re.sub(r"[\\`*_\[\]<>#!|~&$]", r"\\\g<0>", part)
+
+    parts = re.split(r"`([^`]+)`", text)
+    return "".join(f"`{part}`" if n % 2 else shown(part) or (" " if 0 < n < len(parts) - 1 else "")
+                   for n, part in enumerate(parts))
 
 
 def check_verdict(value: object, others: list[Issue], issue: str, copy: Copy) -> Verdict:
@@ -602,16 +615,17 @@ def signature(automation: str) -> str:
     return f"_{automation.capitalize()}, a keel automation. It read the code and ran nothing._"
 
 
-def report_for(automation: str, verdict: Verdict, single_repo: bool) -> str:
+def report_for(automation: str, verdict: Verdict, single_repo: bool, shown_as: Callable[[str], str]) -> str:
+    """The verdict to read. `shown_as` is str for a terminal and inert for a site that renders Markdown."""
     def shown(p: Place) -> str:
         return f"`{p['file'].split('/', 1)[1] if single_repo and '/' in p['file'] else p['file']}:{p['line']}`"
-    parts = [f"**{verdict['kind'].capitalize()}**, suggested priority: {verdict['priority']}", verdict["summary"],
-             f"**Likely cause** ({verdict['confidence']} confidence): {verdict['cause']}"]
+    parts = [f"**{verdict['kind'].capitalize()}**, suggested priority: {verdict['priority']}", shown_as(verdict["summary"]),
+             f"**Likely cause** ({verdict['confidence']} confidence): {shown_as(verdict['cause'])}"]
     if verdict["places"]:
         parts.append("**Where:** " + ", ".join(shown(p) for p in verdict["places"]))
     if verdict["duplicates"]:
         parts.append("**Looks the same as:** " + ", ".join(verdict["duplicates"]))
-    return "\n\n".join([*parts, f"**Next:** {verdict['next_step']}", signature(automation)]) + "\n"
+    return "\n\n".join([*parts, f"**Next:** {shown_as(verdict['next_step'])}", signature(automation)]) + "\n"
 
 
 # --- One fix ---------------------------------------------------------------
@@ -777,7 +791,7 @@ def pr_body(issue: str, automation: str, claim: Claim, before: str, after: str, 
     def block(text: str) -> str:
         return "~~~~text\n" + text.replace("~~~", "") + "\n~~~~"
     checked = f"The repository's quick check, `{fast}`, passes too.\n\n" if fast else ""
-    return (f"{claim['summary']}\n\n**Cause:** {claim['cause']}\n\n## Proof\n\n"
+    return (f"{inert(claim['summary'])}\n\n**Cause:** {inert(claim['cause'])}\n\n## Proof\n\n"
             f"keel ran this in a clean copy of the base branch: `{claim['command'].replace('`', '')}`\n\n"
             f"Without the fix, it fails:\n\n{block(before)}\n\nWith it, it passes, twice:\n\n{block(after)}\n\n{checked}"
             f"Fixes {issue}\n\n_{automation.capitalize()}, a keel automation, wrote this. Nobody has reviewed it yet._\n")
@@ -898,7 +912,7 @@ class Auto:
             self.say(f"{watch.automation} {issue.id}: {'failed' if record['status'] == 'failed' else 'will retry'}: {e}")
             return
         record["verdict"] = verdict
-        record["report"] = report_for(watch.automation, verdict, len(watch.repos) == 1)
+        record["report"] = report_for(watch.automation, verdict, len(watch.repos) == 1, str)
         record["status"] = "delivering"
         if watch.fix and verdict["kind"] in ("bug", "performance") and verdict["confidence"] != "low" and verdict["places"] \
                 and not verdict["duplicates"]:
@@ -915,8 +929,9 @@ class Auto:
             if watch.report == "comment":
                 if any(signature(watch.automation) in c for c in tracker.get(issue).comments):
                     self.say(f"{watch.automation} {issue}: already has a comment, so none was added")
-                else:
-                    record["comment"] = tracker.comment(issue, report)
+                elif "verdict" in record:
+                    record["comment"] = tracker.comment(
+                        issue, report_for(watch.automation, record["verdict"], len(watch.repos) == 1, inert))
             record["status"] = "done"
             record.pop("error", None)
         except Problem as e:

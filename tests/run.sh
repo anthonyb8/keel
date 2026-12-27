@@ -3220,8 +3220,22 @@ file_issue END-5
 auto tick >/dev/null
 eq "report = comment posts one" 1 "$(comments END-5)"
 posted=$(jq -r '.issues[] | select(.identifier == "END-5") | .comments[0]' "$AU/issues")
-refute "with no link, image or tag from the issue's author" grep -qE '://|\]\(|\]\[|<img|@sam|www\.|evil\.test/|&#' <<<"$posted"
-check "and its code still readable" grep -qF 'items[0]' <<<"$posted"
+refute "with no link, image or tag from the issue's author" grep -qE '://|@sam|www\.|evil\.test/' <<<"$posted"
+# live_marks: the Markdown marks left in what Claude wrote, once code spans and
+# escaped characters are gone; any one of them could start a link or an image.
+live_marks() { python3 -c 'import re, sys
+summary, cause = sys.stdin.read().split("\n\n")[1:3]
+cause = cause.split("confidence): ", 1)[1]
+print("".join(re.findall(r"[\[\]<>*_`!#&|~$]", re.sub(r"\\.|`[^`]*`", "", summary + cause))))'; }
+eq "nor any mark that could make one" "" "$(live_marks <<<"$posted")"
+jq '.summary = "[details]: http:evil.test" | .cause = "See [details], ![details] in `items[0]`, a@evil.test, evil.test, \\[details], `` ` [details] `."' "$AU/good" >"$AU/say"
+file_issue END-8
+auto tick >/dev/null
+posted=$(jq -r '.issues[] | select(.identifier == "END-8") | .comments[0]' "$AU/issues")
+eq "nor a link defined in one part and used in another" "" "$(live_marks <<<"$posted")"
+refute "nor an address or a bare site that Linear would link" grep -qE '@|evil\.test' <<<"$posted"
+check "while code stays code" grep -qF '`items[0]`' <<<"$posted"
+check "and the report you read has no escapes" grep -qF 'See [details], ![details]' <<<"$(auto logs END-8)"
 # A crash after the comment landed, before that was recorded.
 jq '.status = "delivering"' "$RECORDS/END-5.json" >"$AU/r" && mv "$AU/r" "$RECORDS/END-5.json"
 auto tick >/dev/null
