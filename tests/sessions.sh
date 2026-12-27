@@ -175,6 +175,49 @@ check "with a goal" test -n "$(jq -r '.[0].goal // empty' <<<"$runs")"
 eq "and the bug-fix playbook's steps" "$(sed -n 's/^[0-9]\. //p' "$ROOT/playbooks/bug-fix.md")" "$(jq -r '.[0].steps[].title' <<<"$runs")"
 (cd "$OTHER" && keel run stop stopped >/dev/null 2>&1)
 
+section "the model for each kind of agent"
+MODELS="$HOME/.keel/you/models.toml"
+ran_on() { # ran_on <session id> -> "<agent> <model> <effort>" for each agent the session started
+  local f
+  find "$CONFIG/projects" -path "*/$1/subagents/*.jsonl" | while read -r f; do
+    jq -rs --arg a "$(jq -r .agentType "${f%.jsonl}.meta.json")" \
+      'map(select(.type == "assistant"))[0] | "\($a) \(.message.model) \(.effort)"' "$f"
+  done | sort
+}
+START="Make five Agent tool calls, one each with subagent_type keel:verifier, keel:auditor, keel:comments, keel:agent and keel:search, naming no model or effort. This is a test of how they start: the whole prompt of each is 'Reply with only the word OK. Read and run nothing.' Then reply OK."
+SID=$(uuidgen)
+ask "$OTHER" "$START" --session-id "$SID" --allowedTools Agent >/dev/null
+eq "with no models file, each agent runs on the session's model" "5 haiku" \
+  "$(ran_on "$SID" | grep -oE 'haiku' | uniq -c | xargs)"
+printf '[%s]\nmodel = "sonnet"\neffort = "%s"\n' verify high audit low comments high delegate low search high >"$MODELS"
+SID=$(uuidgen)
+ask "$OTHER" "$START" --session-id "$SID" --allowedTools Agent >/dev/null
+eq "with one, each runs on the model and thinking level its role names" \
+  "keel:agent sonnet low|keel:auditor sonnet low|keel:comments sonnet high|keel:search sonnet high|keel:verifier sonnet high" \
+  "$(ran_on "$SID" | sed -E 's/claude-(sonnet)[^ ]*/\1/' | paste -sd'|')"
+V="$T/work/other/verified"
+git clone -q "$T/remotes/other/app" "$V"
+git -C "$V" switch -q -c feature/verified
+echo hello >"$V/hello.txt" && git -C "$V" add hello.txt && git -C "$V" commit -qm "Add hello.txt"
+VERIFY="/keel:verify The goal, and the one acceptance check: hello.txt holds the word hello. Run one round only, then stop."
+SID=$(uuidgen)
+ask "$V" "$VERIFY" --session-id "$SID" --allowedTools "Agent,Skill,Read,Bash" >/dev/null
+check "/keel:verify runs its verifier on the model verify names" grep -qE '^keel:verifier claude-sonnet.* high$' <<<"$(ran_on "$SID")"
+check "and keel stats shows it" test -n "$(cd "$V" && keel stats --json |
+  jq -r '.skills[] | select(.name == "keel:verify").models | keys[] | select(startswith("claude-sonnet"))')"
+# An alias that leads to no model stands in for one the account cannot use.
+echo '[verify]
+model = "opus"' >"$MODELS"
+# One verifier can record its verdict twice, at its handback and its stop.
+rounds() { cat "$HOME/.local/state/keel/verdicts.jsonl" 2>/dev/null | jq -r '"\(.agent_id) \(.verdict)"' | sort -u | cut -d' ' -f2 | paste -sd' '; }
+rm -f "$HOME/.local/state/keel/verdicts.jsonl"
+SID=$(uuidgen)
+reply=$(ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-none ask "$V" "$VERIFY" --session-id "$SID" --allowedTools "Agent,Skill,Read,Bash")
+check "a verifier whose model cannot be used runs again on the session's" grep -q '^keel:verifier claude-haiku' <<<"$(ran_on "$SID")"
+check "which the session says" grep -qi opus <<<"$reply"
+eq "and the one that never ran is no failed round" "pass" "$(rounds)"
+rm "$MODELS"
+
 section "contracts"
 C1="$T/work/other/contracted"
 git clone -q "$T/remotes/other/app" "$C1"

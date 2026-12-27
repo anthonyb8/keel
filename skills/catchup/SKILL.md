@@ -18,7 +18,7 @@ For the tree given, else the current one:
 
 ## 2. Review it with fresh eyes
 
-Spawn a `keel:agent` that did not do the work, with the paths above and this brief: check each decision row against the diff and the evidence it names, and say where a decision looks wrong, a step was skipped without a good reason, or the done check proves less than the goal claims.
+Spawn a `keel:auditor` that did not do the work, with the paths above and this brief: check each decision row against the diff and the evidence it names, and say where a decision looks wrong, a step was skipped without a good reason, or the done check proves less than the goal claims.
 Give it no summary of the work. Review what it returns before using it.
 
 ## 3. Reply

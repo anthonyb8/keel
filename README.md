@@ -32,7 +32,7 @@ What holds the agent to it:
 
 Issues come from Linear when a repo config names a team, else from GitHub or your own description.
 Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool when it is installed, else from plain `git worktree`.
-`~/.keel/you`, which `/keel:setup` makes, holds your own rules, voice, opinions and [repo configs](docs/config.md).
+`~/.keel/you`, which `/keel:setup` makes, holds your own rules, voice, opinions, [repo configs](docs/config.md) and [the model for each kind of agent](docs/models.md).
 
 ## Bosun
 
@@ -46,7 +46,7 @@ With `--fix`, a bug it is sure of also gets a draft PR, with a test that failed 
 ```
 skills/      /keel:mode, and the skills its playbooks use
 playbooks/   the steps for each kind of task
-agents/      keel:agent, which carries out a step, keel:verifier, which runs the change, and keel:comments, which judges its comments
+agents/      keel:agent, which carries out a step, keel:verifier, which runs the change, keel:auditor and keel:comments, which judge its code, tests and comments, and keel:search, which finds things
 automations/ what keel auto runs on new issues: Bosun
 hooks/       what holds a session to them, run by the keel command
 bin/ lib/    the keel command and its scripts

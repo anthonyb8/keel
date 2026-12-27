@@ -8,7 +8,8 @@ What each part does and where it draws the line.
   Nothing starts one but you, so keel sits beside other plugins.
 - **Every session** gets `rules/keel.md`, your own rules from `~/.keel/you/CLAUDE.md`, the repository's own, git-guard, and the Stop hook, with or without `/keel:mode`, which alone moves the work to a worktree.
   Do not import `~/.keel/you/CLAUDE.md` in your `~/.claude/CLAUDE.md`, or its rules come twice; a link to it is fine.
-- **Principles.** `rules/principles.md`, adapted from pstack, is what code is written and judged by: `/keel:mode` reads it before code changes, and so does a `keel:agent` whose step changes or judges code.
+- **Principles.** `rules/principles.md`, adapted from pstack, is what code is written and judged by: `/keel:mode` reads it before code changes, and so does a `keel:agent` or `keel:auditor` that changes or judges code.
+- **Models.** Every agent keel starts runs on the session's model, unless `~/.keel/you/models.toml` names one, or a thinking level, for its role: `verify`, `audit`, `comments`, `delegate` or `search`. A hook on the Agent tool sets it, so it does not rest on Claude remembering; [models.md](models.md).
 - **Automations.** `keel auto` checks an issue tracker every minute and hands each new issue to Claude outside any session; [auto.md](auto.md).
 - **Comments.** `/keel:comments` has a fresh `keel:comments` agent, which can change nothing, judge each comment a diff adds: most go, and one that excuses code flags the code to fix. Builds and bug fixes run it before `/keel:verify`.
 - **pstack.** `upstream/pstack/` holds the files keel borrowed, untouched, at the commit in `COMMIT`. `dev/pstack.sh` shows what pstack changed since, `take` brings the copies up to date, and `add <path>` borrows another.

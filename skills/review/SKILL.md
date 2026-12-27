@@ -45,7 +45,7 @@ Its verdict goes in the draft, with the command and output behind each finding i
 
 ## 5. Audit it
 
-Run `/keel:audit-code` and `/keel:audit-tests`, each in a fresh `keel:agent` in the review tree, briefed with the PR's base branch and its diff as the scope.
+Run `/keel:audit-code` and `/keel:audit-tests`, each in a fresh `keel:auditor` in the review tree, briefed with the PR's base branch and its diff as the scope.
 Tell each it is reviewing someone else's PR: report only, never edit, delete or commit.
 For a fork, they read `gh pr diff <n>` in place of a tree, and run nothing from it.
 Their cuts become suggestions in the draft, not changes.

@@ -20,7 +20,7 @@ A change that alters what a user or caller sees is a feature: name it and re-rou
 ### Checking
 
 5. Prove nothing changed on the real thing: the pin, then the old code's output against the new code's on the same input, or a run of the surface a user sees.
-6. Audit it with `/keel:audit-code` in a fresh `keel:agent` that did not write it, put back any part that leaves the code no easier to read, then cut the comments it does not need as `/keel:comments` says.
+6. Audit it with `/keel:audit-code` in a fresh `keel:auditor` that did not write it, put back any part that leaves the code no easier to read, then cut the comments it does not need as `/keel:comments` says.
 
 ### Shipping
 

@@ -27,7 +27,32 @@ Ask at most four questions in one go, each with a suggested answer, leaving out 
 Write their answers in their words, one instruction to a line, in place of the starter text for that part, and show each file.
 Leave a part they skipped as the starter has it.
 
-## 3. This repository
+## 3. The model for each kind of agent
+
+Every agent keel starts runs on the session's model until `~/.keel/you/models.toml` says otherwise; `${CLAUDE_PLUGIN_ROOT}/docs/models.md` describes it.
+With no such file, offer this set, and say what it is for: a different model judges the work, and small jobs cost less.
+
+```toml
+[verify]
+model = "fable"
+
+[audit]
+model = "opus"
+
+[comments]
+model = "sonnet"
+
+[delegate]
+model = "opus"
+
+[search]
+model = "haiku"
+```
+
+Write the file only on a yes, with any role they change, and with no `effort` unless they ask for one.
+With a file already there, show what `keel doctor` lists for it and leave it alone unless they want a change.
+
+## 4. This repository
 
 `keel config` prints what keel uses here. In a repository on its defaults, look before asking:
 
@@ -41,7 +66,7 @@ Otherwise copy `~/.keel/you/repos/example.toml` to one named for the repository 
 For Linear, put the team key and the **name** of the variable holding the API key; the user sets the variable in their shell themselves, and never pastes the key here.
 Run `keel config check`, and fix what it reports.
 
-## 4. Finish
+## 5. Finish
 
 Run `keel doctor` again and show what it prints.
 Then say, in three lines: `/keel:mode <task>` starts work, `/keel:ship` ships it, and `~/.keel/you` holds everything written here.

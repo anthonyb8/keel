@@ -33,7 +33,7 @@ A bug issue keeps to what is observed: its Hypotheses are marked open or ruled o
 ## 4. Research before asking
 
 - Find what the ask touches in the code and check each pointer against the base, as `path:line`.
-  Fan out read-only `Explore` agents for a broad build.
+  Fan out read-only `keel:search` agents for a broad build.
 - Judge UI against backend work from the code, never from labels; the `repo` paths, such as `repo.schema` or `repo.services`, say where the layers live.
   With none set, take them from the repository's `CLAUDE.md` or README, and say where you looked.
 - Before writing up UI, check whether the named surface already has a component doing the job.

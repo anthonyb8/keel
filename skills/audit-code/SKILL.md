@@ -14,7 +14,7 @@ With none listed, take any code-style skill the repository's `CLAUDE.md` names, 
 ## 0. Audit with fresh eyes
 
 The code is judged by an agent that did not write it, so the writer's reasoning cannot anchor the verdict.
-When this session wrote the code, do not audit it here: spawn a `keel:agent` with the tree's path, the base branch, the issue ID if there is one, the scope, and the instruction to read `${CLAUDE_PLUGIN_ROOT}/skills/audit-code/SKILL.md` and follow it.
+When this session wrote the code, do not audit it here: spawn a `keel:auditor` with the tree's path, the base branch, the issue ID if there is one, the scope, and the instruction to read `${CLAUDE_PLUGIN_ROOT}/skills/audit-code/SKILL.md` and follow it.
 Give it no summary of why the code was written. Relay its report.
 
 ## 1. Scope
