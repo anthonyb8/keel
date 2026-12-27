@@ -16,6 +16,7 @@ keel auto on bosun
 
 It takes the Linear team from the [repo config](config.md), or watches the repository's GitHub issues when there is none, and handles only issues filed from then on.
 On Linux a systemd user timer checks every minute; anywhere else, leave `keel auto watch` running.
+`keel auto list` says when a timer has stopped, and what starts it again.
 
 ```
 keel auto list                what is watched, and the last issues handled

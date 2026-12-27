@@ -3050,6 +3050,18 @@ for f in "$PB"/*.md; do
   check "$(basename "$f" .md) has numbered steps starting at 1" grep -q '^1\. ' "$f"
 done
 
+section "/keel:help"
+HELP="$ROOT/skills/help/SKILL.md"
+skills=$(for d in "$ROOT"/skills/*/; do basename "$d"; done | sort)
+eq "the help's table lists every skill, and only those that exist" "$skills" \
+  "$(grep -oE '^\| `/keel:[a-z0-9-]+' "$HELP" | sed 's/.*://' | sort)"
+eq "and the rest of the help names no other" "" \
+  "$(comm -13 <(echo "$skills") <(grep -oE '/keel:[a-z0-9-]+' "$HELP" | sed 's/.*://' | sort -u))"
+check "it reads the playbooks from their index" grep -qF '${CLAUDE_PLUGIN_ROOT}/playbooks/README.md' "$HELP"
+eq "and every keel file it names exists" "" \
+  "$(grep -oE '\$\{CLAUDE_PLUGIN_ROOT\}/[A-Za-z0-9_./-]+' "$HELP" | sed 's|^[^/]*/||' | sort -u | while read -r f; do [[ -e "$ROOT/$f" ]] || echo "$f"; done)"
+check "only the user starts it" grep -qx 'disable-model-invocation: true' "$HELP"
+
 section "schema"
 SC="$ROOT/skills/schema"
 fill() { # fill <json>: the page's data read back as a browser would, or fill.py's error
@@ -3103,6 +3115,13 @@ cat >"$AU/bin/systemctl" <<'STUB'
 AU=$(dirname "$(dirname "$0")")
 [[ -f "$AU/no-systemd" ]] && exit 1
 echo "$*" >>"$AU/systemctl"
+# As systemd does, is-active passes when any one of the units named is active.
+if [[ "$2" == is-active ]]; then
+  for unit in "${@:3}"; do
+    [[ "$unit" == -* ]] || grep -qxF "$unit" "$AU/stopped" 2>/dev/null || exit 0
+  done
+  exit 3
+fi
 STUB
 printf '#!/bin/sh\necho Linger=yes\n' >"$AU/bin/loginctl"
 chmod +x "$AU/bin/"*
@@ -3152,6 +3171,12 @@ refute "and never the key" grep -rq "$AUTO_KEY" "$AUTO_YOU" "$AU/state" "$AU/con
 check "says verdicts go to you" grep -q "verdicts go to you" <<<"$out"
 check "and starts a timer" grep -q "enable --now keel-auto.timer" "$AU/systemctl"
 check "that runs keel auto tick" grep -q 'ExecStart=".*keel" auto tick' "$AU/config/systemd/user/keel-auto.service"
+refute "list says nothing of a timer that runs" grep -q "!" <<<"$(auto list)"
+for unit in keel-auto keel-auto-fixes; do
+  echo "$unit.timer" >"$AU/stopped"
+  check "list says when $unit.timer has stopped, and what starts it" grep -q "! $unit.timer is not running.*keel auto on bosun" <<<"$(auto list)"
+done
+rm "$AU/stopped"
 auto on bosun >/dev/null
 eq "on again adds no second watch" 1 "$(grep -c '^\[\[watch\]\]' "$AUTO_YOU/auto.toml")"
 auto tick >/dev/null
@@ -3264,6 +3289,7 @@ echo '{"issues": []}' >"$AU/issues"
 echo "runs_a_day = 2" >>"$AUTO_YOU/auto.toml"
 touch "$AU/no-systemd"
 check "with no systemd it says to leave keel auto watch running" grep -q "keel auto watch" <<<"$(auto on bosun)"
+check "and so does list" grep -q "keel auto watch" <<<"$(auto list)"
 for i in 10 11 12; do file_issue END-$i "x" "$(date -u -d "+$i seconds" +%Y-%m-%dT%H:%M:%S.000Z)"; done
 auto tick >/dev/null
 eq "the daily limit holds, oldest first" "done done none" "$(status END-10) $(status END-11) $(status END-12)"

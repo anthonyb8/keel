@@ -1246,6 +1246,20 @@ class Auto:
         if self.systemd():
             run(["systemctl", "--user", "daemon-reload"])
 
+    def why_not_checking(self) -> str:
+        on = self.on()
+        if not on:
+            return ""
+        if not self.systemd():
+            return "There is no systemd here, so issues are checked only while `keel auto watch` runs in a terminal."
+        # One unit at a time: given several, is-active passes when any one is active.
+        stopped = [f"{u}.timer" for u in UNITS
+                   if subprocess.run(["systemctl", "--user", "is-active", f"{u}.timer"], capture_output=True).returncode]
+        if not stopped:
+            return ""
+        return (f"! {' and '.join(stopped)} {'is' if len(stopped) == 1 else 'are'} not running. "
+                f"Run `keel auto on {next(iter(on))}` in a repository it watches to start checking again.")
+
     def show(self) -> int:
         watches = self.watches()
         if not watches:
@@ -1265,6 +1279,8 @@ class Auto:
                 print(f"  {r['issue']}  {said}  {r['title'][:70]}")
                 if "fix" in r:
                     print(f"    {fix_line(r['fix'])}")
+        if why := self.why_not_checking():
+            print(why)
         return 0
 
     def run_one(self, automation: str, issue: str, fix: bool) -> int:
