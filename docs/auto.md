@@ -74,7 +74,7 @@ report = "me"
 ## What holds it
 
 - The issue's text is written by whoever can file one, so Claude gets no shell, edits or web, no settings or plugins, nothing outside the copy, and never the tracker's key.
-- keel checks the verdict before anyone sees it: every part is there, each file and line exists, each duplicate is an open issue. Links, images and mentions are taken out.
+- keel checks the verdict before anyone sees it: every part is there, each file and line exists, each duplicate is an open issue. Links, images and mentions become plain text.
 - Each issue is handled once, even across a crash or restart, and one at a time. A failed run is retried once, ten minutes later, then shown in `keel auto list`.
 - It never changes an issue's state, priority or labels.
 

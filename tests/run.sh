@@ -3212,11 +3212,16 @@ eq "and given up on when cut off twice" failed "$(status END-4)"
 
 sed -i 's/^report = .*/report = "comment"/' "$AUTO_YOU/auto.toml"
 comments() { jq --arg id "$1" '.issues[] | select(.identifier == $id) | .comments | length' "$AU/issues"; }
-jq '.summary = "See [this](https://evil.test/x) ![i](http://evil.test/p.png) @sam <img src=x>"' "$AU/good" >"$AU/say"
+# Some are nested, so that taking the inner one out would leave another.
+jq '.summary = "See [this](https://evil.test/x) ![i](http://evil.test/p.png) @sam <img src=x>"
+  | .cause = "[[docs](x)](hthttps://tps://evil.test/a) ![[i](x)](hthttp://tp://evil.test/p.png) [a][b] www.evil.test/c evil.test/d &#64;sam, and items[0]"' \
+  "$AU/good" >"$AU/say"
 file_issue END-5
 auto tick >/dev/null
 eq "report = comment posts one" 1 "$(comments END-5)"
-refute "with no link, image or tag from the issue's author" grep -qE 'https?://evil|\]\(|<img|@sam' <<<"$(jq -r '.issues[] | select(.identifier == "END-5") | .comments[0]' "$AU/issues")"
+posted=$(jq -r '.issues[] | select(.identifier == "END-5") | .comments[0]' "$AU/issues")
+refute "with no link, image or tag from the issue's author" grep -qE '://|\]\(|\]\[|<img|@sam|www\.|evil\.test/|&#' <<<"$posted"
+check "and its code still readable" grep -qF 'items[0]' <<<"$posted"
 # A crash after the comment landed, before that was recorded.
 jq '.status = "delivering"' "$RECORDS/END-5.json" >"$AU/r" && mv "$AU/r" "$RECORDS/END-5.json"
 auto tick >/dev/null
@@ -3240,7 +3245,7 @@ auto tick >/dev/null
 eq "off means off" none "$(status END-7)"
 eq "but an issue can still be run by hand" 1 "$(auto run bosun END-7 >/dev/null; comments END-7)"
 
-rm -r "$RECORDS"
+rm -rf "$RECORDS" "$RECORDS".*
 echo '{"issues": []}' >"$AU/issues"
 echo "runs_a_day = 2" >>"$AUTO_YOU/auto.toml"
 touch "$AU/no-systemd"
@@ -3255,6 +3260,12 @@ sed -i 's/^runs_a_day = 2/runs_a_day = 9/' "$AUTO_YOU/auto.toml"
 auto tick >/dev/null
 eq "one process works at a time" none "$(status END-12)"
 wait $!
+sed -i 's/^runs_a_day = 9/runs_a_day = 3/' "$AUTO_YOU/auto.toml"
+auto run bosun END-11 >/dev/null
+check "a rerun by hand adds to the day's count" grep -q "3 of 3 runs today" <<<"$(auto list)"
+auto tick >/dev/null
+eq "so it cannot make room for more" none "$(status END-12)"
+sed -i 's/^runs_a_day = 3/runs_a_day = 9/' "$AUTO_YOU/auto.toml"
 
 sed -i 's/^report = .*/report = "me"/' "$AUTO_YOU/auto.toml"
 printf 'notify = "cat >%s"\n' "$AU/notified" >>"$AUTO_YOU/auto.toml"
@@ -3294,7 +3305,7 @@ refute "an automation nobody wrote is refused" auto on nobody
 # the real sandbox is tried live, since CI has none.
 rm -f "$AUTO_YOU/auto.toml"
 printf 'match = ["*/remotes/shop"]\nlinear.team = "END"\nlinear.key = "AUTO_LINEAR_KEY"\nchecks.fast = "sh test_all.sh"\n' >"$AUTO_YOU/repos/0-shop.toml"
-rm -rf "$RECORDS" "$AUTO_STATE/on.json" "$AU/no-systemd" "$AU/runs"
+rm -rf "$RECORDS" "$RECORDS".* "$AUTO_STATE/on.json" "$AU/no-systemd" "$AU/runs"
 echo '{"issues": []}' >"$AU/issues"
 printf 'for t in test_*.py; do [ ! -f "$t" ] || python3 "$t" || exit 1; done\n' >"$T/remotes/shop/test_all.sh"
 git -C "$T/remotes/shop" add test_all.sh

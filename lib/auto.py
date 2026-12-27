@@ -22,6 +22,7 @@ State, under <state dir>/auto:
 
     on.json                       each automation that is on, and since when
     <automation>/<watch>/<ID>.json  one issue's record: its attempts, verdict and status
+    <automation>/<watch>.runs     when each triage started, and .fixes each fix, for the daily limits
     log                           a line per event
     lock, lock-fixes              held by whichever process is triaging, and fixing
 """
@@ -135,7 +136,6 @@ class Verdict(TypedDict):
 class Fix(TypedDict):
     """A record's second stage. `status` is due, running, opened, stopped or failed."""
     status: str
-    started: NotRequired[str]
     said: NotRequired[str]
     pr: NotRequired[str]
 
@@ -448,16 +448,16 @@ class GitHub:
     def check(self) -> None:
         self.gh("issue", "list", "--limit", "1")
 
-    def list(self, search: str, limit: int) -> list[Issue]:
+    def search(self, search: str, limit: int) -> list[Issue]:
         found: list[GitHubIssue] = json.loads(self.gh("issue", "list", "--state", "open", "--limit", str(limit), "--search", search,
                                    "--json", "number,title,url"))
         return [Issue(f"#{i['number']}", i["title"], i["url"]) for i in found]
 
     def new(self, since: dt.datetime) -> list[Issue]:
-        return self.list(f"created:>{since.strftime('%Y-%m-%dT%H:%M:%SZ')} sort:created-asc", 500)
+        return self.search(f"created:>{since.strftime('%Y-%m-%dT%H:%M:%SZ')} sort:created-asc", 500)
 
     def others(self) -> list[Issue]:
-        return self.list("sort:updated-desc", 250)
+        return self.search("sort:updated-desc", 250)
 
     def get(self, issue: str) -> IssueDetail:
         got: GitHubIssue = json.loads(self.gh("issue", "view", issue.lstrip("#"), "--json", "number,title,url,body,author,labels,comments,assignees"))
@@ -553,10 +553,13 @@ def ask_claude(prompt: str, cwd: Path, tools: list[str], schema: Json, minutes: 
 
 
 def plain(text: str) -> str:
-    """Claude's words as text that cannot link, embed or hide anything where it is posted."""
-    text = re.sub(r"https?://", "", text)
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    return " ".join(text.replace("<", "‹").replace(">", "›").replace("@", "@\u2060").split())
+    """Claude's words as text that cannot link, embed, mention or hide anything where it is posted.
+
+    Each mark that would start one is split, never removed: taking text out can
+    join what is left into a new one. U+2060 is a joiner that does not show."""
+    text = " ".join(text.replace("<", "‹").replace(">", "›").split())
+    text = re.sub(r"\](?=[(\[])", "] ", text)
+    return re.sub(r"@|:(?=//)|&(?=#|\w+;)|(?<=www)(?=\.)|\.(?=[A-Za-z]{2,}[/?#])", "\\g<0>\u2060", text, flags=re.I)
 
 
 def check_verdict(value: object, others: list[Issue], issue: str, copy: Copy) -> Verdict:
@@ -855,12 +858,24 @@ class Auto:
                 return
             yield True
 
-    def runs_today(self, watch: Watch) -> int:
+    def started(self, watch: Watch, stage: str) -> Path:
+        return self.dir / watch.automation / f"{watch.slug}.{stage}"
+
+    def count(self, watch: Watch, stage: str) -> None:
+        """Note a run in a list of its own, since running an issue again starts its record afresh."""
+        path = self.started(watch, stage)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as starts:
+            starts.write(stamp(now()) + "\n")
+
+    def today(self, watch: Watch, stage: str) -> int:
+        path = self.started(watch, stage)
         today = dt.datetime.now().astimezone().date()
-        return sum(parse_stamp(a).astimezone().date() == today for r in self.records(watch) for a in r["attempts"])
+        return sum(parse_stamp(s).astimezone().date() == today for s in path.read_text().split()) if path.exists() else 0
 
     def triage(self, watch: Watch, tracker: Tracker, issue: Issue, record: Record) -> None:
         """One attempt: saved before it starts, so a crash counts as one."""
+        self.count(watch, "runs")
         record["attempts"].append(stamp(now()))
         record["status"] = "running"
         self.save(watch, record)
@@ -928,7 +943,8 @@ class Auto:
     def fix(self, watch: Watch, tracker: Tracker, record: Record) -> None:
         """The second stage, tried once: it costs too much to repeat, and a person can always run it again."""
         name = f"{watch.automation} {record['issue']}"
-        fix: Fix = {"status": "running", "started": stamp(now())}
+        self.count(watch, "fixes")
+        fix: Fix = {"status": "running"}
         record["fix"] = fix
         self.save(watch, record)
         self.say(f"{name}: fixing")
@@ -1002,14 +1018,9 @@ class Auto:
                         fix["status"], fix["said"] = "failed", "the fix failed: it was cut off"
                         self.save(watch, record)
                         self.say(f"{watch.automation} {record['issue']}: {fix_line(fix)}")
-                    elif fix["status"] == "due" and self.fixes_today(watch) < watch.fixes_a_day and self.is_on(watch):
+                    elif fix["status"] == "due" and self.today(watch, "fixes") < watch.fixes_a_day and self.is_on(watch):
                         self.fix(watch, tracker_for(watch), record)
         return 0
-
-    def fixes_today(self, watch: Watch) -> int:
-        today = dt.datetime.now().astimezone().date()
-        started = [f["started"] for r in self.records(watch) if (f := r.get("fix")) and "started" in f]
-        return sum(parse_stamp(s).astimezone().date() == today for s in started)
 
     def due(self, record: Record | None) -> bool:
         if record is None:
@@ -1065,7 +1076,7 @@ class Auto:
             record = self.record(watch, issue.id)
             if not self.due(record):
                 continue
-            if self.runs_today(watch) >= watch.runs_a_day:
+            if self.today(watch, "runs") >= watch.runs_a_day:
                 raise Problem(f"reached {watch.runs_a_day} runs today; the rest wait until tomorrow")
             record = record or {"issue": issue.id, "title": issue.title, "url": issue.url, "status": "running", "attempts": []}
             self.triage(watch, tracker, issue, record)
@@ -1206,7 +1217,7 @@ class Auto:
         if self.systemd():
             run(["systemctl", "--user", "daemon-reload"])
 
-    def list(self) -> int:
+    def show(self) -> int:
         watches = self.watches()
         if not watches:
             print("Nothing is watched. Run `keel auto on bosun` inside a repository.")
@@ -1214,7 +1225,7 @@ class Auto:
         for watch in watches:
             since = self.on().get(watch.automation, {}).get(watch.slug)
             print(f"{watch.automation} {watch.name}: " + (f"on since {since[:16].replace('T', ' ')} UTC, "
-                  f"{self.runs_today(watch)} of {watch.runs_a_day} runs today" if since else "off"))
+                  f"{self.today(watch, 'runs')} of {watch.runs_a_day} runs today" if since else "off"))
             trouble = self.dir / watch.automation / f"{watch.slug}.trouble"
             if since and trouble.exists():
                 print(f"  ! {trouble.read_text()}")
@@ -1326,7 +1337,7 @@ def main() -> int:
             case "logs":
                 return auto.logs(args.issue)
             case "list":
-                return auto.list()
+                return auto.show()
             case "tick":
                 return auto.fixes() if args.fixes else auto.tick()
             case _:
