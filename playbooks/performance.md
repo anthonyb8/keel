@@ -34,8 +34,8 @@ Vet each number before relying on it:
 - **Did the work happen while the clock ran?** The rows were written, the bytes read, the result used.
 - **Was the machine quiet?** Check `uptime` against `nproc`, and say so when it was not.
 
-With an issue ID, run the issue playbook's steps 1 to 3 first, to check its state and open its tree, and its step 8 after the first real run.
-Inside a project build, run by the `project` playbook, step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 9.
+With an issue ID, run the issue playbook's steps 1 to 3 first, to check its state, claim it and open its tree.
+Inside a project build, run by the `project` playbook, step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 8.
 
 Under a contract that grants them, go on instead of stopping before `/keel:ship`: `/keel:verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel:verify` says.
 

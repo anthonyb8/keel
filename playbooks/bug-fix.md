@@ -29,8 +29,8 @@ A change that might help is a hypothesis, not a fix: when the evidence refutes i
 When no test can reach the bug, or one would mostly test mocks, skip step 3 with why, and keep the repro as the closest check that can be run again, such as a script or a command.
 When two fixes have failed the same way, stop fixing: write down the one thing both assumed, and test that first.
 
-With an issue ID, as from `/keel:mode` on a bug issue, run the issue playbook's steps 1 to 3 first, to check its state and open its tree, and its step 8 after the first real run; the issue's Repro, Evidence and Hypotheses are where step 1 and step 2 start.
-Inside a project build, run by the `project` playbook, the issue playbook's step 3 is already done in the project's tree, and step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 9.
+With an issue ID, as from `/keel:mode` on a bug issue, run the issue playbook's steps 1 to 3 first, to check its state, claim it and open its tree; the issue's Repro, Evidence and Hypotheses are where step 1 and step 2 start.
+Inside a project build, run by the `project` playbook, the issue playbook's step 3 is already done in the project's tree, and step 7 runs `/keel:ship commit` instead of stopping, or `/keel:ship pr` for the project's last issue, as the issue playbook says for its step 8.
 
 Under a contract that grants them, go on instead of stopping before `/keel:ship`: `/keel:verify` until it passes, then commit, push and open a draft PR as the grants allow, as the autonomous-run playbook does; three failed rounds stop the run instead, as `/keel:verify` says.
 

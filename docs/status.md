@@ -25,7 +25,7 @@ A change that would break a reader bumps `version`.
 | `branch` | string | the branch the run started on, empty when detached |
 | `playbook` | string | the playbook the router matched, such as `bug-fix` |
 | `goal` | string | the goal as the router restated it |
-| `issues` | array | the issue ids the run works on, such as `ANB-140`, uppercase, each once, in the order they joined: the id in the branch name at `keel run start`, the id a `keel ship` commit headline starts with, and any `keel run issue add` names. `keel status` prints `[]` for a run started before issues, which has no `issues` key |
+| `issues` | array | the issue ids the run works on, such as `ANB-140`, uppercase, each once, in the order they joined: the id in the branch name at `keel run start`, the one `keel issue begin` says `go` or `ask` to, the id a `keel ship` commit headline starts with, and any `keel run issue add` names. `keel status` prints `[]` for a run started before issues, which has no `issues` key |
 | `state` | string | `active`, `paused`, `done`, `stopped` or `failed`; a run that stopped or failed on its own, by giving up or by its budget, stays listed until `keel run stop` archives it |
 | `reason` | string | set when a run ended on its own: `gave up` or `budget` |
 | `playbook_hash` | string or null | the sha256 of `playbooks/<playbook>.md` when the run started, so runs that followed different versions of a playbook can be told apart; null when there is no such file |
