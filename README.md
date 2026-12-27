@@ -37,6 +37,7 @@ Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool
 
 `keel auto on bosun`, run in a repository, watches its Linear team or GitHub issues from a machine that stays on.
 Each new issue gets a read-only look from Claude, and you get the verdict: what it is, the likely cause, duplicates and what to do next.
+With `--fix`, a bug it is sure of also gets a draft PR, with a test that failed before the fix.
 [docs/auto.md](docs/auto.md) has its settings and limits.
 
 ## Layout

@@ -3278,7 +3278,7 @@ AU=$(dirname "$(dirname "$0")")
 case "$1 $2" in
 "repo view") echo acme/shop ;;
 "issue list") [[ "$*" == *"created:>"* && ! -f "$AU/filed" ]] && echo "[]" || echo '[{"number": 7, "title": "Cart", "url": "https://github.test/7"}]' ;;
-"issue view") echo '{"number": 7, "title": "Cart", "url": "https://github.test/7", "body": "It crashes.", "author": {"login": "pat"}, "labels": [], "comments": []}' ;;
+"issue view") echo '{"number": 7, "title": "Cart", "url": "https://github.test/7", "body": "It crashes.", "author": {"login": "pat"}, "labels": [], "comments": [], "assignees": []}' ;;
 "issue comment") echo "$*" >>"$AU/gh-comments"; echo "https://github.test/7#c" ;;
 esac
 STUB
@@ -3290,7 +3290,136 @@ touch "$AU/filed"
 auto tick >/dev/null
 check "and comments on one" grep -q "issue comment 7 --body .*Likely cause.* --repo acme/shop" <<<"$(tr '\n' ' ' <"$AU/gh-comments")"
 refute "an automation nobody wrote is refused" auto on nobody
+# The fix stage. bwrap here is a stub that runs the command where it is told to;
+# the real sandbox is tried live, since CI has none.
 rm -f "$AUTO_YOU/auto.toml"
+printf 'match = ["*/remotes/shop"]\nlinear.team = "END"\nlinear.key = "AUTO_LINEAR_KEY"\nchecks.fast = "sh test_all.sh"\n' >"$AUTO_YOU/repos/0-shop.toml"
+rm -rf "$RECORDS" "$AUTO_STATE/on.json" "$AU/no-systemd" "$AU/runs"
+echo '{"issues": []}' >"$AU/issues"
+printf 'for t in test_*.py; do [ ! -f "$t" ] || python3 "$t" || exit 1; done\n' >"$T/remotes/shop/test_all.sh"
+git -C "$T/remotes/shop" add test_all.sh
+git -C "$T/remotes/shop" commit -qm "Add the check"
+# Every command this machine has but bwrap.
+mkdir "$AU/no-sandbox"
+IFS=: read -ra dirs <<<"$PATH"
+for dir in "${dirs[@]}"; do [[ ! -d "$dir" ]] || find "$dir" -maxdepth 1 ! -type d ! -name bwrap -exec ln -s -t "$AU/no-sandbox" {} + 2>/dev/null; done
+check "--fix with no sandbox says what to install" grep -q "needs bwrap" \
+  <<<"$(cd "$AUTO_REPO" && PATH="$AU/no-sandbox" XDG_STATE_HOME="$AU/state" "$K" auto on bosun --fix 2>&1)"
+refute "and nothing is written" test -e "$AUTO_YOU/auto.toml"
+cat >"$AU/bin/bwrap" <<'STUB'
+#!/usr/bin/env bash
+AU=$(dirname "$(dirname "$0")")
+while (($#)); do
+  case "$1" in
+  --chdir) dir=$2 && shift 2 ;;
+  bash) break ;;
+  *) shift ;;
+  esac
+done
+cd "$dir" && echo "$dir $3" >>"$AU/sandboxed" && exec "$@"
+STUB
+cat >"$AU/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+AU=$(dirname "$(dirname "$0")")
+echo "$*" >>"$AU/gh-args"
+cat >"$AU/pr-body"
+echo "https://github.test/pull/9"
+STUB
+printf '#!/bin/sh\n' >"$AU/bin/socat"
+# In the fix stage claude runs $AU/edit in its folder, then answers $AU/claim.
+sed -i '2i\
+if [[ " $* " == *" Bash "* ]]; then\
+  AU=$(dirname "$(dirname "$0")"); printf "arg=%s\\\\n" "$@" >"$AU/fix-given"; cat >"$AU/fix-prompt"; echo fix >>"$AU/fixes"\
+  bash "$AU/edit" >/dev/null 2>\&1\
+  jq -n --argjson v "$(cat "$AU/claim")" "{is_error: false, structured_output: \\$v}"; exit\
+fi' "$AU/bin/claude"
+chmod +x "$AU/bin/"*
+fixes() { if [[ -f "$AU/fixes" ]]; then wc -l <"$AU/fixes"; else echo 0; fi; }
+fix_of() { jq -r "\"\(.fix.status) \(.fix.said // \"\")\"" "$RECORDS/$1.json"; }
+pushed() { git -C "$T/remotes/shop" rev-parse -q --verify "refs/heads/bosun/$1" >/dev/null; }
+printf 'from cart import total\n\nassert total([]) == 0\nassert total([3]) == 3\n' >"$AU/test_cart.py"
+cat >"$AU/edit-good" <<'SH'
+cp "$AU/test_cart.py" test_cart.py
+printf 'def total(items):\n    return items[0] if items else 0\n' >cart.py
+SH
+cp "$AU/edit-good" "$AU/edit"
+echo '{"outcome":"fixed","summary":"An empty cart totals nothing.","cause":"total read items[0] of an empty list.","headline":"Total an empty cart","tests":["test_cart.py"],"command":"python3 test_cart.py"}' | tee "$AU/claim-good" >"$AU/claim"
+try_fix() { # try_fix <ID> <edit script> [jq change to the claim]: triages and fixes a new issue
+  { echo "AU=$AU"; echo "$2"; } >"$AU/edit"
+  jq "${3:-.}" "$AU/claim-good" >"$AU/claim"
+  file_issue "$1"
+  auto tick >/dev/null
+  auto tick --fixes >/dev/null
+}
+auto on bosun >/dev/null
+file_issue END-20
+auto tick >/dev/null
+auto tick --fixes >/dev/null
+eq "without fix, triage is all it does" "null 0" "$(jq -r .fix "$RECORDS/END-20.json") $(fixes)"
+check "on --fix turns it on for this watch" grep -q "gets a draft PR" <<<"$(auto on bosun --fix)"
+eq "in the user's file" 1 "$(grep -c '^fix = true' "$AUTO_YOU/auto.toml")"
+auto on bosun --fix >/dev/null
+eq "once" 1 "$(grep -c '^fix = true' "$AUTO_YOU/auto.toml")"
+check "with a timer of its own" test -f "$AU/config/systemd/user/keel-auto-fixes.timer"
+echo "fixes_a_day = 50" >>"$AUTO_YOU/auto.toml"
+main_before=$(git -C "$T/remotes/shop" rev-parse main)
+try_fix END-21 "$(cat "$AU/edit-good")"
+eq "a bug it is sure of gets a draft PR" "opened opened a draft PR: https://github.test/pull/9" "$(fix_of END-21)"
+check "opened as a draft into the base" grep -q -- "pr create --draft --base main --head bosun/end-21 --title END-21 Total an empty cart" "$AU/gh-args"
+check "with the test failing before" grep -q "IndexError" "$AU/pr-body"
+check "and the issue it fixes" grep -q "^Fixes END-21" "$AU/pr-body"
+eq "the branch holds one commit, of the two files" "cart.py test_cart.py " "$(git -C "$T/remotes/shop" diff --name-only main bosun/end-21 | tr '\n' ' ')"
+eq "the base is untouched" "$main_before" "$(git -C "$T/remotes/shop" rev-parse main)"
+eq "and so is the user's checkout" "" "$(git -C "$AUTO_REPO" status --porcelain --untracked-files=no)"
+check "Claude is told to work in the sandbox" grep -q '"failIfUnavailable": true, "allowUnsandboxedCommands": false' "$AU/fix-given"
+check "with no network" grep -q '"allowedDomains": \[\]' "$AU/fix-given"
+check "and the bug-fix principles" grep -q "Fix root causes" "$AU/fix-prompt"
+refute "the proof never runs in Claude's own folder" grep -q "/work " "$AU/sandboxed"
+auto tick --fixes >/dev/null
+eq "a fix is tried once" 1 "$(fixes)"
+GOODEDIT=$(cat "$AU/edit-good")
+n=30
+# <what is wrong>|<what Claude did>|<how its answer differs>|<what keel says>
+while IFS='|' read -r what edit claim said; do
+  n=$((n + 1))
+  try_fix "END-$n" "$(printf '%b' "$edit")" "$claim"
+  check "$what is not opened" grep -q "$said" <<<"$(fix_of "END-$n")"
+  refute "or pushed" pushed "end-$n"
+done <<CASES
+a test that passes without the fix|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py; echo 'assert True' >test_cart.py|.|passes without the fix
+a fix whose test still fails|cp \$AU/test_cart.py .; echo '# tried' >>cart.py|.|fails with the fix
+a change to tests alone|cp \$AU/test_cart.py .|.|changed only tests
+a fix with no test|echo 'def total(items): return sum(items)' >cart.py|.tests = []|no regression test
+a change to CI|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py; mkdir -p .github/workflows; echo x >.github/workflows/x.yml|.|which an automation may not
+a link out of the repository|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py; ln -s /etc/passwd out|.|a link
+a change past the size limit|cp \$AU/test_cart.py .; seq 900 >cart.py|.|too big
+a fix that breaks the quick check|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py; echo 'assert False' >test_other.py|.|quick check fails
+a bug it could not reproduce|true|.outcome = "not_reproduced"|not reproduced
+a test command that does not exist|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py|.command = "nosuchtool"|does not run
+CASES
+echo 'cp $AU/test_cart.py .; echo "def total(items): return sum(items)" >cart.py; echo "echo planted >$AU/planted" >.git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git config core.hooksPath .git/hooks; git config filter.x.clean "touch $AU/planted"; echo "* filter=x" >.git/info/attributes' >"$AU/planter"
+try_fix END-50 "$(cat "$AU/planter")"
+eq "git hooks and filters it plants never run" "opened no" "$(jq -r .fix.status "$RECORDS/END-50.json") $(test -e "$AU/planted" && echo yes || echo no)"
+jq '.assignee = "x" | .issues |= map(.assignee = {name: "Pat"})' "$AU/issues" >"$AU/i" && mv "$AU/i" "$AU/issues"
+file_issue END-51
+jq '.issues[-1].assignee = {name: "Pat"}' "$AU/issues" >"$AU/i" && mv "$AU/i" "$AU/issues"
+auto tick >/dev/null
+auto tick --fixes >/dev/null
+eq "an issue someone has is left to them" "stopped no fix: Pat has it" "$(fix_of END-51)"
+jq '.confidence = "low"' "$AU/good" >"$AU/say"
+file_issue END-52
+auto tick >/dev/null
+eq "a cause it is unsure of is not fixed" null "$(jq -r .fix "$RECORDS/END-52.json")"
+cp "$AU/good" "$AU/say"
+sed -i 's/^fixes_a_day = .*/fixes_a_day = 1/' "$AUTO_YOU/auto.toml"
+try_fix END-53 "$GOODEDIT"
+eq "the daily limit holds" "due " "$(fix_of END-53)"
+jq '.fix.status = "running"' "$RECORDS/END-53.json" >"$AU/r" && mv "$AU/r" "$RECORDS/END-53.json"
+auto tick --fixes >/dev/null
+eq "a fix cut off by a restart is not tried again" "failed the fix failed: it was cut off" "$(fix_of END-53)"
+check "and list shows it" grep -q "cut off" <<<"$(auto list)"
+auto off bosun >/dev/null
+rm -f "$AUTO_YOU/auto.toml" "$AUTO_YOU/repos/0-shop.toml"
 kill "$AUTO_STUB"
 
 section "a tree leased again"

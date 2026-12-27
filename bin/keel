@@ -53,10 +53,13 @@
 #                             which skills run most, take longest and get rerun, and on which model; docs/stats.md
 #   keel dash [--since YYYY-MM-DD] [--repo name]
 #                             write keel stats as one page under ~/.local/state/keel and open it
-#   keel auto on|off <name>   turn an automation, such as bosun, on or off; on adds a watch for the
-#                             repository you are in to ~/.keel/you/auto.toml; docs/auto.md
+#   keel auto on <name> [--fix]
+#                             turn an automation, such as bosun, on, adding a watch for the repository
+#                             you are in to ~/.keel/you/auto.toml; --fix also opens draft PRs; docs/auto.md
+#   keel auto off <name>      turn it off
 #   keel auto list            what is watched, and the last issues handled
-#   keel auto run <name> <ID> triage one issue now
+#   keel auto run <name> <ID> [--fix]
+#                             triage one issue now, and fix it
 #   keel auto logs [ID]       the last events, or one issue's report
 #   keel auto watch           check every minute in this terminal, where there is no systemd
 #   keel auto tick            check once, as the timer does

@@ -38,7 +38,7 @@ def answer(query, v, held):
         return None
     if "AutoId" in query:
         return {"issue": {"id": "uuid-" + issue["identifier"]}}
-    return {"issue": {**issue, "team": {"key": issue["identifier"].split("-")[0]}, "creator": None, "labels": {"nodes": []},
+    return {"issue": {"assignee": None, **issue, "team": {"key": issue["identifier"].split("-")[0]}, "creator": None, "labels": {"nodes": []},
                       "comments": {"nodes": [{"body": c, "user": None} for c in issue["comments"]]}}}
 
 
