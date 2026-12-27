@@ -9,6 +9,7 @@ What each part does and where it draws the line.
 - **Every session** gets `rules/keel.md`, your own rules from `~/.keel/you/CLAUDE.md`, the repository's own, git-guard, and the Stop hook, with or without `/keel:mode`, which alone moves the work to a worktree.
   Do not import `~/.keel/you/CLAUDE.md` in your `~/.claude/CLAUDE.md`, or its rules come twice; a link to it is fine.
 - **Principles.** `rules/principles.md`, adapted from pstack, is what code is written and judged by: `/keel:mode` reads it before code changes, and so does a `keel:agent` whose step changes or judges code.
+- **Comments.** `/keel:comments` has a fresh `keel:comments` agent, which can change nothing, judge each comment a diff adds: most go, and one that excuses code flags the code to fix. Builds and bug fixes run it before `/keel:verify`.
 - **pstack.** `upstream/pstack/` holds the files keel borrowed, untouched, at the commit in `COMMIT`. `dev/pstack.sh` shows what pstack changed since, `take` brings the copies up to date, and `add <path>` borrows another.
 - **Trees.** `EnterWorktree`, `claude --worktree` and subagents with worktree isolation lease a tree from treehouse's pool when it is installed, else make a plain `git worktree` under `~/.local/state/keel/worktrees/`, on a named branch off the repository's base.
   keel holds pool trees as `keel:<branch>` and `keel:agent-<id>`, and never returns one held by anything else.

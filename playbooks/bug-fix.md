@@ -20,7 +20,7 @@ A change that might help is a hypothesis, not a fix: when the evidence refutes i
 ### Checking
 
 5. See the test pass, then run the original repro again on the same surface and see it pass too; inconclusive is not a pass.
-6. Audit the fix with `/keel:audit-code` in a fresh `keel:agent` that did not write it.
+6. Audit the fix with `/keel:audit-code` in a fresh `keel:agent` that did not write it, then cut the comments it does not need as `/keel:comments` says.
 
 ### Shipping
 

@@ -59,6 +59,7 @@ A "planned, not built" statement this change makes true gets flipped.
 
 ## 6. Finish
 
+- Every comment the change adds has been through `/keel:comments`, whose judge did not write it.
 - Every check the repository's `CLAUDE.md` requires before finishing passes, at zero.
 - If the change is visible, bring the app up with `keel stack up` and look at it as each role the audit named, signing in as the `stack.sign_in` line it prints says. Visual perfection is the bar.
 

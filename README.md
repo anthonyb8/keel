@@ -37,7 +37,7 @@ Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool
 ```
 skills/      /keel:mode, and the skills its playbooks use
 playbooks/   the steps for each kind of task
-agents/      keel:agent, which carries out a step, and keel:verifier, which runs the change
+agents/      keel:agent, which carries out a step, keel:verifier, which runs the change, and keel:comments, which judges its comments
 hooks/       what holds a session to them, run by the keel command
 bin/ lib/    the keel command and its scripts
 rules/       what every session is told, and the principles its code is held to
@@ -56,7 +56,7 @@ Install the plugin, then run `extras/switch.sh` from a checkout of this reposito
 
 ## From pstack
 
-keel's bug-fix playbook and principles are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
+keel's bug-fix playbook, principles and comments agent are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
 The originals are in `upstream/pstack/`, untouched, and `dev/pstack.sh` shows what has changed there since.
 
 ## Tests
