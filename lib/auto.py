@@ -552,13 +552,22 @@ def ask_claude(prompt: str, cwd: Path, tools: list[str], schema: Json, minutes: 
     return answer["structured_output"]
 
 
+def printable(text: str) -> str:
+    """Text on one line, with no control characters to act on a terminal."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def plain(text: str) -> str:
     """Claude's words on one line, with no control characters, and nothing a site would link or mention by itself.
 
     U+2060, a joiner that does not show, splits each address, @name and #number.
     It is added, never swapped for text taken out, which could join the rest into a new one."""
-    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return re.sub(r"@|:(?=//)|(?<=www)(?=\.)|\.(?=[A-Za-z]{2,}[/?#])|#(?=\d)", "\\g<0>\u2060", text, flags=re.I)
+    return re.sub(r"@|:(?=//)|(?<=www)(?=\.)|\.(?=[A-Za-z]{2,}[/?#])|#(?=\d)", "\\g<0>\u2060", printable(text), flags=re.I)
+
+
+def unclosing(text: str) -> str:
+    """Issue IDs split, since one after a word such as "fixes" would close that issue when the PR merges."""
+    return re.sub(r"\b([A-Za-z]\w*)-(?=\d)", "\\1-\u2060", text)
 
 
 def inert(text: str) -> str:
@@ -651,7 +660,9 @@ def check_claim(value: object) -> Claim:
     for key, limit in FIX_LIMITS.items():
         if not isinstance(value[key], str) or len(value[key]) > limit:
             raise Problem(f"the answer's {key} should be text of up to {limit} characters")
-        texts[key] = value[key] if key == "command" else plain(value[key])
+        texts[key] = value[key].strip() if key == "command" else unclosing(plain(value[key]))
+    if texts["command"] and not texts["command"].isprintable():
+        raise Problem("the answer's command should be one line")
     return {"outcome": str(value["outcome"]), "summary": texts["summary"], "cause": texts["cause"],
             "headline": texts["headline"], "tests": [os.path.normpath(t) for t in tests], "command": texts["command"]}
 
@@ -789,10 +800,12 @@ def fix_line(fix: Fix) -> str:
 
 def pr_body(issue: str, automation: str, claim: Claim, before: str, after: str, fast: str) -> str:
     def block(text: str) -> str:
-        return "~~~~text\n" + text.replace("~~~", "") + "\n~~~~"
+        # Longer than any run of tildes inside, so nothing in it can end the block.
+        fence = "~" * max([4, *(len(tildes) + 1 for tildes in re.findall("~+", text))])
+        return f"{fence}text\n{unclosing(text)}\n{fence}"
     checked = f"The repository's quick check, `{fast}`, passes too.\n\n" if fast else ""
     return (f"{inert(claim['summary'])}\n\n**Cause:** {inert(claim['cause'])}\n\n## Proof\n\n"
-            f"keel ran this in a clean copy of the base branch: `{claim['command'].replace('`', '')}`\n\n"
+            f"keel ran this in a clean copy of the base branch:\n\n{block(claim['command'])}\n\n"
             f"Without the fix, it fails:\n\n{block(before)}\n\nWith it, it passes, twice:\n\n{block(after)}\n\n{checked}"
             f"Fixes {issue}\n\n_{automation.capitalize()}, a keel automation, wrote this. Nobody has reviewed it yet._\n")
 
@@ -970,6 +983,7 @@ class Auto:
             fix["status"], fix["said"] = "stopped", f"no fix: {e}"
         except Problem as e:
             fix["status"], fix["said"] = "failed", f"the fix failed: {e}"
+        fix["said"] = printable(fix_line(fix))
         self.save(watch, record)
         self.say(f"{name}: {fix_line(fix)}")
         self.notify(watch, record, fix_line(fix) + "\n")
@@ -1093,7 +1107,7 @@ class Auto:
                 continue
             if self.today(watch, "runs") >= watch.runs_a_day:
                 raise Problem(f"reached {watch.runs_a_day} runs today; the rest wait until tomorrow")
-            record = record or {"issue": issue.id, "title": issue.title, "url": issue.url, "status": "running", "attempts": []}
+            record = record or {"issue": issue.id, "title": printable(issue.title), "url": issue.url, "status": "running", "attempts": []}
             self.triage(watch, tracker, issue, record)
             if record["status"] == "delivering" and self.is_on(watch):
                 self.deliver(watch, tracker, record)
@@ -1269,7 +1283,7 @@ class Auto:
         watch, tracker = replace(fits[0], fix=fix), tracker_for(fits[0])
         with self.lock(wait=True):
             detail = tracker.get(issue)
-            record: Record = {"issue": detail.id, "title": detail.title, "url": detail.url, "status": "running", "attempts": []}
+            record: Record = {"issue": detail.id, "title": printable(detail.title), "url": detail.url, "status": "running", "attempts": []}
             self.triage(watch, tracker, detail, record)
             if record["status"] == "delivering":
                 self.deliver(watch, tracker, record)

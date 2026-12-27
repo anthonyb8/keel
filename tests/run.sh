@@ -3421,10 +3421,22 @@ a change past the size limit|cp \$AU/test_cart.py .; seq 900 >cart.py|.|too big
 a fix that breaks the quick check|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py; echo 'assert False' >test_other.py|.|quick check fails
 a bug it could not reproduce|true|.outcome = "not_reproduced"|not reproduced
 a test command that does not exist|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py|.command = "nosuchtool"|does not run
+a test command of several lines|cp \$AU/test_cart.py .; echo 'def total(items): return sum(items)' >cart.py|.command = "python3 test_cart.py\n\n# [x](https://evil.test) @sam"|one line
 CASES
 echo 'cp $AU/test_cart.py .; echo "def total(items): return sum(items)" >cart.py; echo "echo planted >$AU/planted" >.git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git config core.hooksPath .git/hooks; git config filter.x.clean "touch $AU/planted"; echo "* filter=x" >.git/info/attributes' >"$AU/planter"
 try_fix END-50 "$(cat "$AU/planter")"
 eq "git hooks and filters it plants never run" "opened no" "$(jq -r .fix.status "$RECORDS/END-50.json") $(test -e "$AU/planted" && echo yes || echo no)"
+# What Claude and the test print, in the PR's body: a fence of tildes, which
+# would end the block it is shown in, and words that close another issue.
+try_fix END-54 "$GOODEDIT
+echo 'print(\"~~~~\\n\\n[x](https://evil.test/x)\\n~~~~~~\\nfixes END-3\")' | cat - test_cart.py >t && mv t test_cart.py" \
+  '.summary = "Fixes ANB-1 and closes end-2." | .headline = "Resolve ANB-3" | .command = "python3 test_cart.py # `x` ~~~~"'
+eq "a test that prints a fence still gets its PR" opened "$(jq -r .fix.status "$RECORDS/END-54.json")"
+eq "with everything it printed inside the block" "" "$(python3 -c 'import re, sys
+print("".join(re.findall(r"evil", re.sub(r"(?ms)^(~{3,})text\n.*?^\1~*$", "", sys.stdin.read()))))' <"$AU/pr-body")"
+check "and the command as it ran" grep -qxF 'python3 test_cart.py # `x` ~~~~' "$AU/pr-body"
+refute "and closes no issue but its own" grep -qiE '(ANB|END)-[123]\b' <<<"$(cat "$AU/pr-body"; git -C "$T/remotes/shop" log -1 --format=%B bosun/end-54)"
+check "which it does close" grep -qx "Fixes END-54" "$AU/pr-body"
 jq '.assignee = "x" | .issues |= map(.assignee = {name: "Pat"})' "$AU/issues" >"$AU/i" && mv "$AU/i" "$AU/issues"
 file_issue END-51
 jq '.issues[-1].assignee = {name: "Pat"}' "$AU/issues" >"$AU/i" && mv "$AU/i" "$AU/issues"
