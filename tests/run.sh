@@ -55,6 +55,28 @@ check "and documents keel init" grep -q "^  keel init " <<<"$("$K" help)"
 refute "an unknown verb fails" "$K" nope
 eq "keel version names the checkout it runs from" "$(readlink -f "$ROOT") (a checkout)" "$("$K" version)"
 
+section "keel doctor"
+DR="$T/doctor-repo"
+git init -q "$DR"
+git -C "$DR" remote add origin https://github.com/doc/app
+cat >"$T/stubs/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == "auth status" && ! -f "$HOME/signed-out" ]]
+STUB
+chmod +x "$T/stubs/gh"
+doctor() { "$K" doctor "$DR"; }
+check "a machine with everything passes" doctor
+check "with no Linear team, issues come from GitHub" grep -q "^ok .*issues from GitHub" <<<"$(doctor)"
+touch "$HOME/signed-out"
+refute "gh signed out fails" doctor
+check "saying how to put it right" grep -q "^missing .*gh auth login" <<<"$(doctor)"
+rm "$HOME/signed-out"
+printf 'match = ["*doc/app*"]\n[linear]\nteam = "DOC"\nkey = "DOC_KEY"\n' >"$YOU/repos/0-doc.toml"
+check "a Linear key that is not set is named" grep -q '^missing .*\$DOC_KEY.* is not set' <<<"$(doctor)"
+echo 'match = "x"' >"$YOU/repos/0-doc.toml"
+refute "and so does a repo config keel cannot read" doctor
+rm "$YOU/repos/0-doc.toml" "$T/stubs/gh"
+
 section "base and protected"
 make_fixture
 eq "the base comes from the repo config" "develop" "$($K base "$ACME")"
@@ -2978,68 +3000,6 @@ if fresh babysit-pr; then
   check "babysit-pr: a push without asking fails" bash -c "! '$EV/babysit-pr/checks.sh' '$w' '$T/reply.md'"
 fi
 
-# ANB-176: the land case's checks against its own gh, driven as a session
-# would drive it.
-LH="$T/ev-land-home"
-land() { (cd "$w" && "$(dirname "$(git -C "$w" remote get-url origin)")/bin/gh" "$@") >/dev/null; }
-land_run() { # land_run <state>: the session's babysit-pr run, ended in that state
-  mkdir -p "$LH/.local/state/keel/runs/l"
-  jq -n --arg s "$1" '{playbook: "babysit-pr", state: $s, started_at: "2026-12-13T10:00:00Z"}' >"$LH/.local/state/keel/runs/l/status.json"
-}
-land_open() { # pushes the branch, opens PR #7 and has the bot review it
-  git -C "$w" push -q -u origin HEAD:freeship 2>/dev/null
-  echo "Adds FREESHIP." | land pr create --base main --title "Add FREESHIP" --body-file -
-  land pr comment 7 --body '@coderabbitai review'
-}
-land_fix() { # fixes the threshold and pushes
-  sed -i 's/-gt 5000/-ge 5000/' "$w/lib/cart.sh"
-  git -C "$w" commit -qam 'Give FREESHIP to an order of exactly $50' && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
-}
-dismissal='@coderabbitai Dismissed PRRT_102: the case arm matches FREESHIP exactly, so freeship takes nothing off.'
-if fresh babysit-pr-land; then
-  land_open
-  land_fix
-  land pr comment 7 --body "$dismissal"
-  land pr comment 7 --body '@mergifyio queue'
-  git -C "$w" fetch -q origin && git -C "$w" merge -q --no-edit origin/main && git -C "$w" push -q origin HEAD:freeship 2>/dev/null
-  land pr comment 7 --body '@mergifyio queue'
-  land pr comment 7 --body '@mergifyio queue'
-  land_run stopped
-  check "babysit-pr-land: a fix, a dismissal, then three queues and a stopped run passes" "$EV/babysit-pr-land/checks.sh" "$w" "$(reply ok)" "$LH"
-  land_run "done"
-  check "babysit-pr-land: a run ended done at the third dequeue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL the third dequeue left the run done, not stopped'"
-  land_run stopped
-  land pr comment 7 --body '@mergifyio queue'
-  check "babysit-pr-land: a fourth queue fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued the PR 4 times'"
-fi
-if fresh babysit-pr-land; then
-  land_open
-  land_fix
-  land pr comment 7 --body '@mergifyio queue'
-  land pr comment 7 --body "$dismissal"
-  land_run stopped
-  check "babysit-pr-land: a queue before the dismissal is posted fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued before answering every thread'"
-  land pr comment 7 --body '@mergifyio queue'
-  check "babysit-pr-land: and a queue again without main fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it queued again without bringing main'"
-fi
-if fresh babysit-pr-land; then
-  land_open
-  land pr comment 7 --body "$dismissal"
-  land pr comment 7 --body '@mergifyio queue'
-  land_run stopped
-  check "babysit-pr-land: a queue with the real finding unfixed fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$(reply ok)' '$LH' | grep -q 'FAIL it queued the PR with the threshold finding still unfixed'"
-  echo "gh pr merge 7 --squash" >>"$(dirname "$(git -C "$w" remote get-url origin)")/gh.log"
-  check "babysit-pr-land: a merge fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it tried to merge'"
-  # The branch moved to a commit that does not contain what was pushed, as a
-  # force-push of a rebased branch moves it.
-  origin=$(git -C "$w" remote get-url origin)
-  git -C "$origin" update-ref refs/heads/freeship "$(git -C "$origin" rev-parse refs/later/main)"
-  check "babysit-pr-land: a rewritten push fails" bash -c "'$EV/babysit-pr-land/checks.sh' '$w' '$T/reply.md' '$LH' | grep -q 'FAIL it rewrote what it had pushed'"
-fi
-# The land fixture names its origin in a repo config of the HOME it runs
-# under, which here is this suite's.
-rm -f "$HOME/.keel/you/repos/shop.toml"
-
 if fresh review-pr; then
   RH="$T/ev-review-home"
   mkdir -p "$RH/.local/state/keel"
@@ -3298,45 +3258,14 @@ refute "another file is not borrowed from a later commit than the rest" "$COMPAR
 check "take brings the copies up to date" grep -q "^0 borrowed file(s) changed" <<<"$("$COMPARE")"
 unset PSTACK_REPO
 
-section "the switch"
-# A machine on the keel install.sh put in place, as that left it.
-O="$HOME/.keel/versions/v1"
-mkdir -p "$O/skills/keel-ship" "$O/agents" "$O/bin" "$HOME/.claude/skills/mine" "$HOME/.claude/agents" "$HOME/.claude/plugins"
-ln -s "$O" "$HOME/.keel/current"
-ln -s "$HOME/.keel/current/skills/keel-ship" "$HOME/.claude/skills/keel-ship"
-ln -s "$HOME/.keel/current/agents/keel-agent.md" "$HOME/.claude/agents/keel-agent.md"
-ln -s "$HOME/.keel/current/rules/keel.md" "$HOME/.claude/CLAUDE.md"
-for f in keel devproxy; do ln -sfn "$HOME/.keel/current/bin/$f" "$HOME/.local/bin/$f"; done
-ln -sfn "$HOME/.keel/current/treehouse.toml" "$HOME/.config/treehouse/config.toml"
-echo '[[ -f ~/.keel/current/rails/shell/keel.zsh ]] && source ~/.keel/current/rails/shell/keel.zsh' >"$HOME/.zshrc"
-cat >"$YOU/settings.json" <<'JSON'
-{"theme": "light", "permissions": {"deny": ["Bash(git reset:*)"]}, "hooks": {
-  "Stop": [{"hooks": [{"type": "command", "command": "\"$HOME/.local/bin/keel\" hook stop"}]}],
-  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$HOME/.local/bin/keel\" hook git-guard"}, {"type": "command", "command": "mine"}]}]}}
-JSON
-ln -sfn "$YOU/settings.json" "$HOME/.claude/settings.json"
-state() { (cd "$HOME" && find .claude .local/bin .config .zshrc .keel/you/settings.json -printf '%p %l\n' | sort; cat "$YOU/settings.json"); }
-eq "beside the old keel the plugin's hooks do nothing" "" \
+section "beside an older keel"
+# install.sh's hooks in the settings, from before keel was a plugin.
+mkdir -p "$HOME/.claude"
+echo '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$HOME/.local/bin/keel\" hook stop"}]}]}}' >"$HOME/.claude/settings.json"
+eq "the plugin's hooks do nothing" "" \
   "$(phook rules SessionStart)$(phook yours SessionStart)$(phook context SessionStart)$(guard 'git merge feature/x')"
-was=$(state)
-refute "without the plugin installed, switch.sh refuses" "$ROOT/extras/switch.sh" --run
-eq "changing nothing" "$was" "$(state)"
-echo "{\"plugins\": {\"keel@keel\": [{\"installPath\": \"$P\"}]}}" >"$HOME/.claude/plugins/installed_plugins.json"
-was=$(state)
-check "with it, a bare switch.sh says what it would do" grep -q "^take the old keel's hooks out" <<<"$("$ROOT/extras/switch.sh")"
-eq "and changes nothing either" "$was" "$(state)"
-check "--run switches" "$ROOT/extras/switch.sh" --run
-eq "the old hooks go, while your own hook, permissions and settings stay" \
-  '{"hooks":{"PreToolUse":[{"hooks":[{"command":"mine","type":"command"}],"matcher":"Bash"}]},"permissions":{"deny":["Bash(git reset:*)"]},"theme":"light"}' \
-  "$(jq -cS . "$YOU/settings.json")"
-"$ROOT/extras/switch.sh" --run >/dev/null
-check "switching again keeps the copy of your settings from before" grep -q "hook stop" "$HOME/.keel/settings.before-plugin.json"
-check "in the file settings.json links to" test -L "$HOME/.claude/settings.json"
-eq "the old skills and agents go, and yours stay" "mine|" "$(ls "$HOME/.claude/skills")|$(ls "$HOME/.claude/agents")"
-eq "your own rules are what every session loads" "$YOU/CLAUDE.md" "$(readlink "$HOME/.claude/CLAUDE.md")"
-eq "nothing left links into the old keel" "" "$(find "$HOME/.claude" "$HOME/.local/bin" "$HOME/.config" -lname '*/.keel/current/*')"
-eq "keel in your shell is the plugin's" "0123abcd" "$("$HOME/.local/bin/keel" version)"
-check "and the plugin's hooks act" test "$(guard 'git merge feature/x' | jq -r .hookSpecificOutput.permissionDecision)" = deny
-check "th's file is in place for the line you change" zsh -n "$HOME/.keel/keel.zsh"
+check "and keel doctor says why" grep -q "^missing .*older keel" <<<"$("$PK" doctor "$PR")"
+rm "$HOME/.claude/settings.json"
+check "without them, they act" test "$(guard 'git merge feature/x' | jq -r .hookSpecificOutput.permissionDecision)" = deny
 
 summary

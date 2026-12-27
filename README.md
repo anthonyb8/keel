@@ -8,6 +8,7 @@ A Claude Code plugin that picks a playbook for the task, and makes the agent pro
 ```
 
 It needs `git`, `gh`, `jq` and Python 3.11 or newer.
+Then `/keel:setup` checks for them and writes your rules, voice and repo config with you.
 
 ## Use it
 
@@ -30,7 +31,7 @@ What holds the agent to it:
 
 Issues come from Linear when a repo config names a team, else from GitHub or your own description.
 Worktrees come from [treehouse](https://github.com/kunchenguid/treehouse)'s pool when it is installed, else from plain `git worktree`.
-`keel init`, which Claude can run for you, makes `~/.keel/you`, which holds your own rules, voice, opinions and [repo configs](docs/config.md).
+`~/.keel/you`, which `/keel:setup` makes, holds your own rules, voice, opinions and [repo configs](docs/config.md).
 
 ## Layout
 
@@ -47,12 +48,6 @@ docs/        how each part works, starting with how-it-works.md
 dev/ tests/  evals of the playbooks, a compare with pstack, and the test suite
 upstream/    pstack's files keel borrows from, untouched
 ```
-
-## Coming from install.sh
-
-keel was once installed by `install.sh`, with commands named `/keel-ship`.
-While that install's hooks are in your settings, the plugin's do nothing.
-Install the plugin, then run `extras/switch.sh` from a checkout of this repository: it says what it would change, `--run` changes it, and it prints how to go back.
 
 ## From pstack
 
