@@ -20,6 +20,7 @@ Then `/keel:setup` checks for them and writes your rules, voice and repo config 
 
 `/keel:mode` restates the goal, picks a playbook and follows its steps in the open.
 It stops with the change ready, and `/keel:ship` commits, verifies, pushes and opens the PR when you ask.
+When you are stuck, `/keel:help` with a question answers for your machine and repository, and gives you one thing to type next.
 Without `/keel:mode`, a session has only keel's rules, git-guard and the skills you call, so other plugins work beside it.
 
 What holds the agent to it:

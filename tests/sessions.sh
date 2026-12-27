@@ -134,6 +134,35 @@ for case in \
   check "and gives the $playbook playbook's first step word for word" grep -qF "$(sed -n 's/^1\. //p' "$ROOT/playbooks/$playbook.md")" <<<"$reply"
 done
 
+section "help"
+(cd "$OTHER" && keel run stop stopped >/dev/null 2>&1)
+READS="Read,Bash(keel doctor:*),Bash(keel config:*),Bash(keel status:*),Bash(keel auto list:*)"
+help() {
+  local case=$1 question=$2
+  uuidgen >"$T/help-$case.id"
+  ask "$OTHER" "/keel:help${question:+ $question}" --session-id "$(<"$T/help-$case.id")" --allowedTools "$READS" >"$T/help-$case"
+}
+help_tool_calls() {
+  find "$CONFIG/projects" -name "$(<"$T/help-$1.id").jsonl" -exec cat {} + |
+    jq -c 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | {name, input}'
+}
+help review "how do I review someone's PR?" &
+review=$!
+help bosun "why isn't Bosun running?" &
+bosun=$!
+help menu "" &
+menu=$!
+help work "fix this bug: the cart crashes when it is empty" &
+wait "$review" "$bosun" "$menu" "$!"
+check "asked how to review a PR, it gives /keel:review with an example" grep -qE '/keel:review #?[0-9<]' "$T/help-review"
+refute "and starts no review" grep -qE 'keel review|gh pr|"Skill"|"Agent"' <<<"$(help_tool_calls review)"
+check "asked why Bosun is not running, it gives the command that turns it on" grep -q "keel auto on bosun" "$T/help-bosun"
+check "after looking at keel auto list" grep -q "keel auto list" <<<"$(help_tool_calls bosun)"
+check "and keel doctor" grep -q "keel doctor" <<<"$(help_tool_calls bosun)"
+eq "asked nothing, it asks which of the six parts" 6 "$(grep -cE '^[> ]*[1-6]\. ' "$T/help-menu")"
+check "asked for work, it gives the /keel:mode prompt to send" grep -qiE '/keel:mode .*cart' "$T/help-work"
+eq "and starts nothing" "[] " "$(keel status --json "$OTHER") $(help_tool_calls work | grep -E '"(Skill|Agent|Edit|Write|EnterWorktree)"|keel run')"
+
 section "runs"
 # The prompt never names keel run: /keel:mode alone must start the run. A
 # routing case above may have recorded one in the same tree; clear it first.
