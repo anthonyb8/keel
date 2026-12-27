@@ -56,7 +56,7 @@ Install the plugin, then run `extras/switch.sh` from a checkout of this reposito
 
 ## From pstack
 
-keel's bug-fix and refactoring playbooks, its principles and its comments agent are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
+keel's bug-fix, refactoring and performance playbooks, its principles and its comments agent are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, under its [MIT license](upstream/pstack/LICENSE).
 The originals are in `upstream/pstack/`, untouched, and `dev/pstack.sh` shows what has changed there since.
 
 ## Tests
