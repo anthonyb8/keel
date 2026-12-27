@@ -19,7 +19,7 @@ Every fix is tied to a measurement: reading the code suggests where to look, nev
 
 4. Measure again the same way, old and new turn about, at least 5 runs each, and vet both; a gap smaller than the spread between runs is no difference, and inconclusive is not a pass.
 5. Show the output is still right, with the tests and the same input through the old code and the new.
-6. Audit the fix with `/keel:audit-code` in a fresh `keel:agent` that did not write it, then cut the comments it does not need as `/keel:comments` says.
+6. Audit the fix with `/keel:audit-code` in a fresh `keel:auditor` that did not write it, then cut the comments it does not need as `/keel:comments` says.
 
 ### Shipping
 

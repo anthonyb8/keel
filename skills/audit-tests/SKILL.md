@@ -13,7 +13,7 @@ Where either is empty, take the policy and any test skill from wherever the repo
 ## 0. Audit with fresh eyes
 
 The tests are judged by an agent that did not write them, so the writer's reasoning cannot anchor the verdict.
-When this session wrote the tests, do not audit them here: spawn a `keel:agent` with the tree's path, the base branch, the issue ID, and the instruction to read `${CLAUDE_PLUGIN_ROOT}/skills/audit-tests/SKILL.md` and follow it on the diff.
+When this session wrote the tests, do not audit them here: spawn a `keel:auditor` with the tree's path, the base branch, the issue ID, and the instruction to read `${CLAUDE_PLUGIN_ROOT}/skills/audit-tests/SKILL.md` and follow it on the diff.
 Give it no summary of why the tests were written. Relay its report.
 
 ## 1. Scope

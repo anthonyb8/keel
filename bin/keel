@@ -122,6 +122,7 @@
 #                               subagent-stop    SubagentStop
 #                               handback         PostToolUse on SubagentHandback: a verifier's verdict
 #                               git-guard        PreToolUse on Bash
+#                               agent-model      PreToolUse on Agent: the model ~/.keel/you/models.toml names
 #                               stop             Stop: holds a contracted run's turn until its done check passes
 #   keel help                 print this help
 #
@@ -145,6 +146,7 @@ RUNS_DIR="$STATE_DIR/runs"
 STALE_FILE="$STATE_DIR/stale"
 VERDICTS_DIR="$STATE_DIR/verdicts"
 REPOS_DIR="$HOME/.keel/you/repos"
+MODELS_FILE="$HOME/.keel/you/models.toml"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # Claude Code puts a plugin's bin/ on the Bash tool's PATH alone, so a
 # contract's done check, which the Stop hook runs, would not find keel.
@@ -1184,7 +1186,7 @@ init() {
 # Whether this machine and repository are set up for keel, one line each:
 # "ok", "optional" for a part keel works without, or "missing", which fails.
 doctor() {
-  local dir="${1:-$PWD}" missing=0 tool team env
+  local dir="${1:-$PWD}" missing=0 tool team env models line
   say() { printf '%-9s %s\n' "$1" "$2"; }
   need() { say missing "$1" && missing=1; }
   for tool in git jq; do
@@ -1216,6 +1218,13 @@ doctor() {
     say optional "$HOME/.keel/you/VOICE.md is still the starter: say how you write"
   else
     say ok "$HOME/.keel/you"
+  fi
+  if ! models=$(python3 -I "$LIB_DIR/models.py" "$MODELS_FILE" list 2>&1); then
+    need "the models file cannot be used, so keel's agents do not start: ${models//keel: /}"
+  elif [[ ! -f "$MODELS_FILE" ]]; then
+    say optional "$MODELS_FILE does not exist, so keel's agents run on the session's model: /keel:setup suggests a set"
+  else
+    while read -r line; do say ok "model for $line"; done <<<"$models"
   fi
   git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || {
     say optional "$dir is not a git repository, so there is nothing more to check"
@@ -3083,6 +3092,7 @@ hook)
   subagent-stop) hook_subagent_stop ;;
   handback) hook_handback ;;
   git-guard) hook_git_guard ;;
+  agent-model) python3 -I "$LIB_DIR/models.py" "$MODELS_FILE" hook ;;
   stop) hook_stop ;;
   *) die "unknown hook: ${1:-}" ;;
   esac

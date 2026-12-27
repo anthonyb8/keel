@@ -14,7 +14,7 @@ Each step runs its part of `/keel:review` by reading `${CLAUDE_PLUGIN_ROOT}/skil
 ### Checking
 
 4. Run it with a fresh `keel:verifier`, briefed with the issue's acceptance and the PR's base branch; skip it for a fork.
-5. Audit it with `/keel:audit-code` and `/keel:audit-tests`, each in a fresh `keel:agent`, reporting only and never editing.
+5. Audit it with `/keel:audit-code` and `/keel:audit-tests`, each in a fresh `keel:auditor`, reporting only and never editing.
 6. Check correctness with `/code-review high <n>`, without `--comment` or `--fix`, keeping only findings that hold up against the code.
 7. Test it as a user when the diff reaches a visible surface: `keel stack up` with the config's `stack.reset`, a numbered plan, and a fresh `keel:agent` running each check in a real browser with a screenshot; else "No UI checks: <why>".
 

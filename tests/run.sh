@@ -3522,7 +3522,7 @@ cp -r "$ROOT" "$P" && rm -rf "$P/.git"
 eq "keel version is the folder Claude Code keeps it in" "0123abcd" "$("$P/bin/keel" version)"
 # A hook left out never fires: each event must reach the keel hook for it.
 eq "each hook event is wired to keel's hook for it" \
-  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse git-guard' 'SessionStart context' 'SessionStart rules' 'SessionStart yours' 'Stop stop' 'SubagentStart context' 'SubagentStart rules' 'SubagentStart yours' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
+  "$(printf '%s\n' 'PostToolUse handback' 'PreToolUse agent-model' 'PreToolUse git-guard' 'SessionStart context' 'SessionStart rules' 'SessionStart yours' 'Stop stop' 'SubagentStart context' 'SubagentStart rules' 'SubagentStart yours' 'SubagentStop subagent-stop' 'WorktreeCreate worktree-create' 'WorktreeRemove worktree-remove')" \
   "$(jq -r '.hooks | to_entries[] | .key + " " + (.value[].hooks[].command | ltrimstr("\"${CLAUDE_PLUGIN_ROOT}/bin/keel\" hook "))' "$P/hooks/hooks.json" | sort)"
 eq "git-guard guards Bash and blocks the command when it cannot run" "Bash block" \
   "$(jq -r '.hooks.PreToolUse[0] | "\(.matcher) \(.hooks[0].onFailure)"' "$P/hooks/hooks.json")"
@@ -3574,6 +3574,50 @@ done
 guard() { phook git-guard PreToolUse "$(jq -n --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}')"; }
 eq "its git-guard refuses a merge on the base" "deny" "$(guard 'git merge feature/x' | jq -r .hookSpecificOutput.permissionDecision)"
 eq "and lets a read through" "" "$(guard 'git log --oneline')"
+MODELS="$YOU/models.toml"
+agent_call() { # agent_call <agent type> [jq object to add to the call] -> what the hook changes or refuses
+  phook agent-model PreToolUse "$(jq -n --arg a "$1" --argjson more "${2:-"{}"}" \
+    '{tool_name: "Agent", tool_input: ({subagent_type: $a, description: "d", prompt: "p"} + $more)}')" |
+    jq -c '.hookSpecificOutput | .updatedInput // .permissionDecision'
+}
+keel_agents() { for a in verifier auditor comments agent search; do agent_call "keel:$a"; done; }
+eq "with no models file, every keel agent starts as it was asked to" "" "$(keel_agents)"
+check "and keel doctor says they run on the session's model" grep -q "^optional .*models.toml.*session's model" <<<"$("$PK" doctor "$PR")"
+cat >"$MODELS" <<'TOML'
+[verify]
+model = "fable"
+effort = "high"
+[audit]
+model = "opus"
+[comments]
+model = "sonnet"
+[delegate]
+effort = "low"
+[search]
+model = "haiku"
+TOML
+eq "with one, each role's agent starts on its model and thinking level, the rest of the call as it was" \
+  'keel:verifier fable high d p|keel:auditor opus null d p|keel:comments sonnet null d p|keel:agent null low d p|keel:search haiku null d p' \
+  "$(keel_agents | jq -r '"\(.subagent_type) \(.model) \(.effort) \(.description) \(.prompt)"' | paste -sd'|')"
+eq "a model the call names wins over the file" "opus high" \
+  "$(agent_call keel:verifier '{"model": "opus"}' | jq -r '"\(.model) \(.effort)"')"
+eq "an agent that is not keel's is left alone" "" "$(agent_call Explore)"
+eq "keel doctor lists what each role runs on" \
+  "verify: fable, high effort|audit: opus, the session's effort|comments: sonnet, the session's effort|delegate: the session's model, low effort|search: haiku, the session's effort" \
+  "$("$PK" doctor "$PR" | sed -n 's/^ok *model for //p' | paste -sd'|')"
+for bad in 'verfy|[verfy]' 'verify.modle|[verify]\nmodle = "opus"' '"gpt"|[verify]\nmodel = "gpt"' '"huge"|[search]\neffort = "huge"' \
+  'not valid TOML|[verify'; do
+  printf '%b\n' "${bad#*|}" >"$MODELS"
+  why=$(phook agent-model PreToolUse '{"tool_input": {"subagent_type": "keel:verifier"}}' |
+    jq -r '.hookSpecificOutput | select(.permissionDecision == "deny").permissionDecisionReason')
+  check "a models file with ${bad%%|*} stops the agent, naming the file and what is wrong" \
+    test "$(grep -F "$MODELS" <<<"$why" | grep -cF "${bad%%|*}")" = 1
+done
+eq "though not one that is not keel's" "" "$(agent_call Explore)"
+check "and keel doctor reports it" grep -q "^missing .*models.toml.*not valid TOML" <<<"$("$PK" doctor "$PR")"
+sed -n '/^```toml$/,/^```$/{//!p}' "$P/skills/setup/SKILL.md" >"$MODELS"
+eq "the set /keel:setup suggests is one keel takes" "fable opus sonnet opus haiku" "$(keel_agents | jq -r .model | paste -sd' ')"
+rm "$MODELS"
 phook handback PostToolUse '{"agent_type":"keel:verifier","agent_id":"p1","tool_input":{"message":"VERDICT: pass"}}'
 check "its verifier's verdict is recorded" bash -c "cd '$PR' && '$PK' verdict"
 # A contract's done check runs from the Stop hook, where only the plugin's own

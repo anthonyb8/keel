@@ -25,6 +25,11 @@ A repository's rules, named by its repo config in `~/.keel/you/repos` and inject
 - When a task needs the app running and the repo config names a stack, bring it up with `keel stack up` from the worktree, and end the report with its URL and how to sign in.
   With no stack in the config, start it the way the repository documents.
 
+## Agents
+
+- When a keel agent stops because its model cannot be used, start it once more with `model` set to the one this session runs on, and tell the user which model failed and what ran instead.
+  It is never a failed verifier round.
+
 ## Git
 
 - Commit, push, open a PR, merge or post a review when the user asks for it, invokes the skill that does it, or approved a run contract whose grants cover it.

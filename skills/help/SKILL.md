@@ -116,6 +116,7 @@ Everything of the user's is in `~/.keel/you`, and a keel update leaves it alone:
 - `VOICE.md`: how their commits, PRs and issues read.
 - `OPINIONS.md`: what they hold to in code.
 - `repos/*.toml`: how keel works in each repository; `${CLAUDE_PLUGIN_ROOT}/docs/config.md` lists the keys, and `keel config check` checks a file.
+- `models.toml`: the model and thinking level each kind of keel agent runs on; `${CLAUDE_PLUGIN_ROOT}/docs/models.md`, and `keel doctor` shows them.
 - `auto.toml` and `automations/`: what Bosun watches, and automations of their own; `${CLAUDE_PLUGIN_ROOT}/docs/auto.md`.
 
 `/keel:setup` fills them in with them. For one change, name the file and give the line to add.

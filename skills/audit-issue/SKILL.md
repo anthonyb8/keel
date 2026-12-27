@@ -19,7 +19,7 @@ Do not start implementing: read the repository, never write it, and change no gi
 ## 2. Map it onto the code
 
 Research before asking: every question in step 4 must point at something you found.
-Fan out read-only `Explore` agents, one per layer, for a broad issue.
+Fan out read-only `keel:search` agents, one per layer, for a broad issue.
 
 Start from `keel config --json`, read once: `repo.roles` are the roles the change can be seen as, and every other `repo` key names a path, such as `repo.schema`, `repo.services` or `repo.testing`, where a layer or a policy lives.
 Take the layers from those paths, the repository's `CLAUDE.md` and architecture docs, and its rules where they name them, typically UI, data access, business rules, services and vendors, schema, and tests.
