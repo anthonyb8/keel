@@ -63,6 +63,8 @@ report = "me"
 | `state` | the Linear state a new issue is in | `Triage` |
 | `repos` | the checkouts to read the code from, as last pushed to the base branch; with several, it finds the one the issue is about | |
 | `report` | `me` keeps the verdict for `keel auto list` and `logs`, `comment` posts it on the issue under your name | `me` |
+| `skip_creators` | people whose issues it leaves alone, by email in Linear or login on GitHub, such as `["me@acme.com"]` | |
+| `skip_assigned` | leave alone an issue that already has an assignee | `false` |
 | `notify` | a shell command given each report on stdin, such as one that sends it to your phone | |
 | `model` | Claude's model | your account's |
 | `minutes` | the longest one run may take | 10 |
@@ -71,6 +73,9 @@ report = "me"
 | `fix_minutes` | the longest one fix may take | 60 |
 | `fixes_a_day` | the most fixes in a day | 3 |
 | `reads` | folders in your home the fix stage needs, such as `~/.nvm` | |
+
+An issue it skips costs no run, and `keel auto run bosun ABC-123` still handles it.
+One it skipped for its assignee is handled if it is unassigned while still in that state.
 
 ## What holds it
 
