@@ -15,6 +15,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 PORT_FILE, ISSUES, KEY = sys.argv[1:]
 
 
+def fits(issue, where):
+    """Whether an issue passes the creator and assignee parts of a filter, as Linear reads them: by case, and with no creator."""
+    creator = issue.get("creator")
+    return ((creator is None or creator["email"] not in where.get("creator", {}).get("email", {}).get("nin", []))
+            and ("assignee" not in where or where["assignee"]["null"] == (issue.get("assignee") is None)))
+
+
 def answer(query, v, held):
     if "teams(" in query:
         return {"teams": {"nodes": [{"states": {"nodes": [{"name": "Triage"}, {"name": "Todo"}]}}] if v["team"] == "END" else []}}
@@ -22,7 +29,7 @@ def answer(query, v, held):
         w = v["where"]
         found = [i for i in held["issues"] if i["identifier"].startswith(w["team"]["key"]["eq"] + "-")
                  and i["createdAt"] > w.get("createdAt", {}).get("gt", "")
-                 and w["state"].get("name", {}).get("eq", i["state"]) == i["state"]]
+                 and w["state"].get("name", {}).get("eq", i["state"]) == i["state"] and fits(i, w)]
         found.sort(key=lambda i: i["createdAt"], reverse=True)
         start = int(v["after"] or 0)
         return {"issues": {"nodes": found[start:start + 2],
@@ -38,7 +45,7 @@ def answer(query, v, held):
         return None
     if "AutoId" in query:
         return {"issue": {"id": "uuid-" + issue["identifier"]}}
-    return {"issue": {"assignee": None, **issue, "team": {"key": issue["identifier"].split("-")[0]}, "creator": None, "labels": {"nodes": []},
+    return {"issue": {"assignee": None, "creator": None, **issue, "team": {"key": issue["identifier"].split("-")[0]}, "labels": {"nodes": []},
                       "comments": {"nodes": [{"body": c, "user": None} for c in issue["comments"]]}}}
 
 

@@ -3335,6 +3335,23 @@ file_issue END-13
 (cd "$AUTO_REPO" && env -u AUTO_LINEAR_KEY SHELL="$AU/bin/rcshell" PATH="$AU/bin:$PATH" XDG_CONFIG_HOME="$AU/config" XDG_STATE_HOME="$AU/state" \
   KEEL_LINEAR_URL="$AUTO_URL" "$K" auto tick >/dev/null 2>&1)
 eq "a key only the shell sets is found" "done" "$(status END-13)"
+# Issues left alone: filed by someone named, or already someone's.
+printf 'skip_creators = ["Dev@Acme.test"]\nskip_assigned = true\n' >>"$AUTO_YOU/auto.toml"
+set_issue() { jq --arg id "$1" "(.issues[] | select(.identifier == \$id)) |= (. + $2)" "$AU/issues" >"$AU/i" && mv "$AU/i" "$AU/issues"; }
+for i in 14 15 16 17; do file_issue END-$i; done
+set_issue END-14 '{creator: {name: "Dev", email: "dev@acme.test"}}'
+set_issue END-15 '{creator: {name: "Pat", email: "pat@acme.test"}, assignee: {name: "Dev"}}'
+set_issue END-16 '{creator: {name: "Pat", email: "pat@acme.test"}}'
+n=$(runs)
+auto tick >/dev/null
+eq "an issue from someone in skip_creators is left alone, in any case" none "$(status END-14)"
+eq "and one that has an assignee, with skip_assigned" none "$(status END-15)"
+eq "while anyone else's is handled, and one no user filed" "done done" "$(status END-16) $(status END-17)"
+eq "and a skipped one costs no run" $((n + 2)) "$(runs)"
+eq "a skipped issue can still be run by hand" "done" "$(auto run bosun END-14 >/dev/null; status END-14)"
+sed -i 's/^skip_creators = .*/skip_creators = ["Dev"]/' "$AUTO_YOU/auto.toml"
+check "a name in place of an email is refused, not ignored" grep -q "skip_creators should list email addresses" <<<"$(auto list)"
+sed -i '/^skip_/d' "$AUTO_YOU/auto.toml"
 echo 'repo = "x"' >>"$AUTO_YOU/auto.toml"
 check "an unknown key in auto.toml is named" grep -q "unknown key repo" <<<"$(auto list)"
 
@@ -3343,6 +3360,7 @@ rm "$AUTO_YOU/auto.toml" "$AUTO_YOU/repos/0-shop.toml"
 cat >"$AU/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 AU=$(dirname "$(dirname "$0")")
+[[ "$1 $2" != "issue list" ]] || echo "$*" >>"$AU/gh-searches"
 case "$1 $2" in
 "repo view") echo acme/shop ;;
 "issue list") [[ "$*" == *"created:>"* && ! -f "$AU/filed" ]] && echo "[]" || echo '[{"number": 7, "title": "Cart", "url": "https://github.test/7"}]' ;;
@@ -3357,6 +3375,9 @@ auto tick >/dev/null
 touch "$AU/filed"
 auto tick >/dev/null
 check "and comments on one" grep -q "issue comment 7 --body .*Likely cause.* --repo acme/shop" <<<"$(tr '\n' ' ' <"$AU/gh-comments")"
+printf 'skip_creators = ["pat"]\nskip_assigned = true\n' >>"$AUTO_YOU/auto.toml"
+auto tick >/dev/null
+check "skips become part of GitHub's search" grep -q "created:>.* -author:pat no:assignee" "$AU/gh-searches"
 refute "an automation nobody wrote is refused" auto on nobody
 # The fix stage. bwrap here is a stub that runs the command where it is told to;
 # the real sandbox is tried live, since CI has none.

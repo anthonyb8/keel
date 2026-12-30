@@ -250,6 +250,8 @@ class Watch:
     fix_minutes: int = 60
     fixes_a_day: int = 3
     reads: list[str] = field(default_factory=list)
+    skip_creators: list[str] = field(default_factory=list)
+    skip_assigned: bool = False
 
     @property
     def name(self) -> str:
@@ -263,7 +265,8 @@ class Watch:
 WATCH_TYPES: dict[str, type] = {
     "automation": str, "team": str, "key": str, "github": str, "state": str, "repos": list,
     "report": str, "notify": str, "model": str, "minutes": int, "runs_a_day": int,
-    "fix": bool, "fix_minutes": int, "fixes_a_day": int, "reads": list}
+    "fix": bool, "fix_minutes": int, "fixes_a_day": int, "reads": list,
+    "skip_creators": list, "skip_assigned": bool}
 
 
 def now() -> dt.datetime:
@@ -305,12 +308,16 @@ def watch_from(table: dict[str, object], where: str) -> Watch:
     for key, value in table.items():
         if key not in WATCH_TYPES:
             raise Problem(f"{where}: unknown key {key}; it can have {', '.join(WATCH_TYPES)}")
-        if not isinstance(value, WATCH_TYPES[key]) or (isinstance(value, bool) and key != "fix"):
+        if not isinstance(value, WATCH_TYPES[key]) or (isinstance(value, bool) and WATCH_TYPES[key] is not bool):
             raise Problem(f"{where}: {key} should be a {WATCH_TYPES[key].__name__}")
     for key in ("repos", "reads"):
         paths = table.get(key, [])
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
             raise Problem(f"{where}: {key} should list paths")
+    skipped = table.get("skip_creators", [])
+    who, shape = ("GitHub logins", r"[A-Za-z0-9-]+(\[bot\])?") if table.get("github") else ("email addresses", r"[^@\s]+@[^@\s]+")
+    if not isinstance(skipped, list) or not all(isinstance(s, str) and re.fullmatch(shape, s) for s in skipped):
+        raise Problem(f"{where}: skip_creators should list {who}")
     if not table.get("repos"):
         raise Problem(f"{where}: repos should list at least one path")
     # Each key's type was checked against WATCH_TYPES above.
@@ -412,8 +419,14 @@ class Linear:
 
     def new(self, since: dt.datetime) -> list[Issue]:
         # Linear gives the newest first; the oldest should be handled first.
-        return self.pages({"team": {"key": {"eq": self.watch.team}}, "state": {"name": {"eq": self.watch.state}},
-                           "createdAt": {"gt": stamp(since)}}, 500, "createdAt")[::-1]
+        where: dict[str, Json] = {"team": {"key": {"eq": self.watch.team}}, "state": {"name": {"eq": self.watch.state}},
+                                  "createdAt": {"gt": stamp(since)}}
+        if self.watch.skip_creators:
+            # Linear keeps emails in lower case, and passes an issue with no creator, such as one an integration filed.
+            where["creator"] = {"email": {"nin": [email.lower() for email in self.watch.skip_creators]}}
+        if self.watch.skip_assigned:
+            where["assignee"] = {"null": True}
+        return self.pages(where, 500, "createdAt")[::-1]
 
     def others(self) -> list[Issue]:
         return self.pages({"team": {"key": {"eq": self.watch.team}},
@@ -441,6 +454,7 @@ class Linear:
 class GitHub:
     def __init__(self, watch: Watch) -> None:
         self.repo = watch.github
+        self.skip = "".join(f" -author:{login}" for login in watch.skip_creators) + (" no:assignee" if watch.skip_assigned else "")
 
     def gh(self, *args: str) -> str:
         return run(["gh", *args, "--repo", self.repo])
@@ -454,7 +468,7 @@ class GitHub:
         return [Issue(f"#{i['number']}", i["title"], i["url"]) for i in found]
 
     def new(self, since: dt.datetime) -> list[Issue]:
-        return self.search(f"created:>{since.strftime('%Y-%m-%dT%H:%M:%SZ')} sort:created-asc", 500)
+        return self.search(f"created:>{since.strftime('%Y-%m-%dT%H:%M:%SZ')} sort:created-asc{self.skip}", 500)
 
     def others(self) -> list[Issue]:
         return self.search("sort:updated-desc", 250)
